@@ -17,7 +17,7 @@ is in.
 
 - [ ] Play on two physical machines on a real LAN, including a Wi-Fi network
   that blocks broadcast
-- [ ] Partyline: chat in the lobby, and in the game (`t`)
+- [x] Partyline: chat in the lobby, and in the game (`t`)
 - [ ] Teams
 
 ## 0.8.0: the end of a round

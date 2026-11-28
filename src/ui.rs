@@ -26,6 +26,7 @@ const TEXT: Color = Color::Rgb(200, 200, 205);
 const BG: Color = Color::Rgb(10, 10, 14);
 const GRID: Color = Color::Rgb(34, 34, 44);
 const RED: Color = Color::Rgb(255, 90, 90);
+const CHAT: Color = Color::Rgb(120, 200, 255);
 
 const HUD_W: u16 = 26;
 
@@ -200,7 +201,7 @@ fn draw_browse(f: &mut Frame, app: &App, area: Rect) {
 
 fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
     let Some(s) = &app.session else { return };
-    let r = centered(area, 84, 20);
+    let r = centered(area, 84, 30);
     let title = if s.host { format!(" {} (you're hosting) ", s.host_name) } else { format!(" {} ", s.host_name) };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -257,6 +258,8 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
             txt(format!(" bots ({bots})   ")),
             key("s"),
             txt(format!(" bot skill ({})   ", SKILL_NAMES[app.skill as usize])),
+            key("t"),
+            txt(" talk   ".into()),
             key("Esc"),
             txt(" close".into()),
         ]));
@@ -267,9 +270,72 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
             lines.push(Line::from(Span::styled(format!(" tetrix --join {id}"), Style::new().fg(DARK_GREEN))));
         }
     } else {
-        lines.push(Line::from(vec![txt("  The host starts the round.   ".into()), key("Esc"), txt(" leave".into())]));
+        lines.push(Line::from(vec![
+            txt("  The host starts the round.   ".into()),
+            key("t"),
+            txt(" talk   ".into()),
+            key("Esc"),
+            txt(" leave".into()),
+        ]));
     }
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(format!("  ── partyline {}", "─".repeat(64)), Style::new().fg(DARK_GREEN))));
+    // The chat takes whatever rows are left, newest at the bottom.
+    let width = inner.width.saturating_sub(4) as usize;
+    let room = (inner.height as usize).saturating_sub(lines.len() + 1);
+    let mut chat: Vec<Line> = Vec::new();
+    for (from, text) in app.chat.iter().rev() {
+        let wrapped = wrap(&chat_text(from, text), width);
+        if chat.len() + wrapped.len() > room {
+            break;
+        }
+        let style = chat_style(from, &app.name);
+        chat.splice(0..0, wrapped.into_iter().map(|l| Line::from(Span::styled(format!("  {l}"), style))));
+    }
+    if app.chat.is_empty() {
+        chat.push(Line::from(txt("  Nothing said yet. t opens the prompt, Enter sends.".into())));
+    }
+    lines.extend(chat);
+    f.render_widget(Paragraph::new(lines), inner);
+    if let Some(t) = &app.typing {
+        let y = inner.bottom().saturating_sub(1);
+        draw_prompt(f, t, Rect::new(inner.x, y, inner.width, 1));
+    }
+}
+
+fn chat_text(from: &str, text: &str) -> String {
+    if from.is_empty() {
+        format!("* {text}")
+    } else {
+        format!("<{from}> {text}")
+    }
+}
+
+fn chat_style(from: &str, me: &str) -> Style {
+    if from.is_empty() {
+        Style::new().fg(DIM)
+    } else if from == me {
+        Style::new().fg(GREEN)
+    } else {
+        Style::new().fg(CHAT)
+    }
+}
+
+/// The open chat prompt, scrolled so the end of the line stays visible.
+fn draw_prompt(f: &mut Frame, typed: &str, r: Rect) {
+    let label = " say: ";
+    let room = (r.width as usize).saturating_sub(label.len() + 2);
+    let n = typed.chars().count();
+    let shown: String = typed.chars().skip(n.saturating_sub(room)).collect();
+    f.render_widget(Clear, r);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled(label, Style::new().fg(Color::Black).bg(AMBER)),
+            Span::styled(format!(" {shown}▏"), Style::new().fg(TEXT).bg(Color::Rgb(30, 30, 40))),
+        ]))
+        .style(Style::new().bg(Color::Rgb(30, 30, 40))),
+        r,
+    );
 }
 
 // ---- game ------------------------------------------------------------------
@@ -408,6 +474,9 @@ fn draw_game(f: &mut Frame, app: &App, g: &Game, area: Rect) {
         );
     } else if g.paused {
         popup(f, area, " Paused ", vec![Line::from("p to resume")], 30, 1);
+    }
+    if let Some(t) = &app.typing {
+        draw_prompt(f, t, Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1));
     }
 }
 
@@ -603,17 +672,17 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     // Newest messages last, word-wrapped to the HUD width, as many as fit.
     let room = (r.height as usize).saturating_sub(lines.len() + 2);
     let width = r.width.saturating_sub(2) as usize;
-    let mut log_lines: Vec<String> = Vec::new();
+    let mut log_lines: Vec<Line> = Vec::new();
     for msg in g.mat.log.iter().rev() {
         let wrapped = wrap(msg, width);
         if log_lines.len() + wrapped.len() > room {
             break;
         }
-        log_lines.splice(0..0, wrapped);
+        // Partyline lines stand out from the match's own messages.
+        let color = if msg.starts_with('<') { CHAT } else { Color::Rgb(160, 160, 170) };
+        log_lines.splice(0..0, wrapped.into_iter().map(|l| Line::from(Span::styled(l, Style::new().fg(color)))));
     }
-    for l in log_lines {
-        lines.push(Line::from(Span::styled(l, Style::new().fg(Color::Rgb(160, 160, 170)))));
-    }
+    lines.extend(log_lines);
     let block = Block::bordered().border_style(Style::new().fg(DARK_GREEN));
     f.render_widget(Paragraph::new(lines).block(block), r);
 }
@@ -706,6 +775,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         k("d", "discard front special"),
         k("s", "toggle piece shadow"),
         k("p", "pause (solo only)"),
+        k("t", "talk (network games)"),
         k("q  Esc", "leave"),
         Line::from(""),
     ];

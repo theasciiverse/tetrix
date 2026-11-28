@@ -21,8 +21,12 @@ use game::{Match, Notice, SlotSpec, MAX_PLAYERS};
 use net::{ClientId, Cmd, Evt, Net};
 use proto::{LobbyEntry, Msg};
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
+
+/// Longest partyline line, in characters.
+pub const CHAT_MAX: usize = 120;
+const CHAT_KEEP: usize = 100;
 
 const BOT_NAMES: [&str; 5] = ["Ada", "Blitz", "Cobol", "Dvorak", "Emacs"];
 pub const SKILL_NAMES: [&str; 4] = ["easy", "normal", "hard", "brutal"];
@@ -95,6 +99,10 @@ pub struct App {
     /// 1 to the one before.
     pub winlist: Vec<(String, u32)>,
     pub toast: Option<(String, f32)>,
+    /// Partyline: (from, text), oldest first; an empty `from` is a notice.
+    pub chat: VecDeque<(String, String)>,
+    /// The line being typed, while the chat prompt is open.
+    pub typing: Option<String>,
     settings: Settings,
     seed: Option<u64>,
     round: u32,
@@ -113,7 +121,49 @@ impl App {
         self.toast = Some((msg, 4.0));
     }
 
+    /// Add a partyline line here: to the lobby's chat and, during a round,
+    /// to the game log too.
+    fn heard(&mut self, from: String, text: String) {
+        log::info!("chat <{from}> {text}");
+        if let Some(g) = self.game.as_mut() {
+            g.mat.log.push_back(if from.is_empty() { format!("* {text}") } else { format!("<{from}> {text}") });
+            while g.mat.log.len() > 50 {
+                g.mat.log.pop_front();
+            }
+        }
+        self.chat.push_back((from, text));
+        while self.chat.len() > CHAT_KEEP {
+            self.chat.pop_front();
+        }
+    }
+
+    /// Send a line you typed. The host shows it and passes it to everyone;
+    /// a joiner sends it to the host, which passes it back round.
+    fn say(&mut self, text: String) {
+        let text: String = text.chars().filter(|c| !c.is_control()).take(CHAT_MAX).collect();
+        let text = text.trim().to_string();
+        let Some(s) = &self.session else { return };
+        if text.is_empty() {
+            return;
+        }
+        s.net.send(Cmd::Broadcast(Msg::Chat { from: self.name.clone(), text: text.clone() }));
+        let host = s.host;
+        if host {
+            self.heard(self.name.clone(), text);
+        }
+    }
+
+    /// Host: a notice line for everyone (joins and leaves).
+    fn notice(&mut self, text: String) {
+        if let Some(s) = &self.session {
+            s.net.send(Cmd::Broadcast(Msg::Chat { from: String::new(), text: text.clone() }));
+        }
+        self.heard(String::new(), text);
+    }
+
     fn to_menu(&mut self) {
+        self.chat.clear();
+        self.typing = None;
         self.session = None;
         self.game = None;
         self.browse = None;
@@ -252,6 +302,7 @@ impl App {
                 s.clients.push((client, name.clone()));
                 let waiting = self.game.as_ref().is_some_and(|g| g.mat.outcome.is_none());
                 self.toast(if waiting { format!("{name} joined, plays next round") } else { format!("{name} joined") });
+                self.notice(format!("{name} joined"));
                 self.refresh_lobby();
             }
             Evt::ClientLeft { client } => {
@@ -263,6 +314,7 @@ impl App {
                 }
                 if let Some(n) = name {
                     self.toast(format!("{n} left"));
+                    self.notice(format!("{n} left"));
                 }
                 self.refresh_lobby();
             }
@@ -274,6 +326,17 @@ impl App {
     /// Host: apply a joiner's gameplay message here and pass it on to the
     /// other joiners, refusing anything about a slot they don't own.
     fn host_relay(&mut self, client: ClientId, msg: Msg) {
+        if let Msg::Chat { text, .. } = msg {
+            let Some(s) = self.session.as_ref() else { return };
+            let Some(from) = s.clients.iter().find(|(c, _)| *c == client).map(|(_, n)| n.clone()) else { return };
+            let text: String = text.chars().filter(|c| !c.is_control()).take(CHAT_MAX).collect();
+            if text.trim().is_empty() {
+                return;
+            }
+            s.net.send(Cmd::Broadcast(Msg::Chat { from: from.clone(), text: text.clone() }));
+            self.heard(from, text);
+            return;
+        }
         let Some(s) = self.session.as_ref() else { return };
         let Some(&slot) = s.slot_of.get(&client) else { return };
         let claims = match &msg {
@@ -353,6 +416,11 @@ impl App {
                         "Connected. Waiting for the host to start.".into()
                     };
                 }
+                Msg::Chat { from, text } => {
+                    let from: String = from.chars().filter(|c| !c.is_control()).take(10).collect();
+                    let text: String = text.chars().filter(|c| !c.is_control()).take(CHAT_MAX).collect();
+                    self.heard(from, text);
+                }
                 Msg::ToLobby => {
                     if self.game.as_ref().is_some_and(|g| g.mat.outcome.is_some()) {
                         self.game = None;
@@ -388,6 +456,10 @@ impl App {
             self.quit = true;
             return;
         }
+        if self.typing.is_some() {
+            self.chat_key(k);
+            return;
+        }
         if self.help {
             if matches!(k.code, KeyCode::Char('?') | KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter | KeyCode::Char('q')) {
                 self.help = false;
@@ -399,6 +471,23 @@ impl App {
             Screen::Browse => self.browse_key(k),
             Screen::Lobby => self.lobby_key(k),
             Screen::Game => self.game_key(k),
+        }
+    }
+
+    /// The chat prompt is open: everything typed goes into it.
+    fn chat_key(&mut self, k: KeyEvent) {
+        let Some(line) = self.typing.as_mut() else { return };
+        match k.code {
+            KeyCode::Enter => {
+                let line = self.typing.take().unwrap_or_default();
+                self.say(line);
+            }
+            KeyCode::Esc => self.typing = None,
+            KeyCode::Backspace => {
+                line.pop();
+            }
+            KeyCode::Char(c) if !c.is_control() && line.chars().count() < CHAT_MAX => line.push(c),
+            _ => {}
         }
     }
 
@@ -481,6 +570,7 @@ impl App {
                 self.refresh_lobby();
             }
             KeyCode::Char('s') if host => self.skill = (self.skill + 1) % 4,
+            KeyCode::Char('t') => self.typing = Some(String::new()),
             _ => {}
         }
     }
@@ -500,6 +590,10 @@ impl App {
         }
         if matches!(k.code, KeyCode::Char('?') | KeyCode::F(1)) {
             self.help = true;
+            return;
+        }
+        if k.code == KeyCode::Char('t') && g.networked {
+            self.typing = Some(String::new());
             return;
         }
         if g.mat.outcome.is_some() {
@@ -709,6 +803,8 @@ fn parse_args() -> (App, Launch) {
         game: None,
         winlist: Vec::new(),
         toast: None,
+        chat: VecDeque::new(),
+        typing: None,
         settings: Settings::default(),
         seed: None,
         round: 0,

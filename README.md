@@ -37,6 +37,7 @@ Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 | 1-6 | fire your front special at player N (your own number for defensive ones) |
 | d | discard the front special |
 | s | toggle the landing shadow |
+| t | talk to the others (network games; also in the lobby) |
 | ? | keys and what every special does |
 
 ## Specials

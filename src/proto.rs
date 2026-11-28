@@ -13,7 +13,7 @@ use crate::engine::settings::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on any incompatible change; the host rejects mismatched joiners.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PieceWire {
@@ -57,6 +57,10 @@ pub enum Msg {
     Over { winner: Option<u8>, eliminated: Vec<u8> },
     /// The host left the round-over screen for the lobby; follow it.
     ToLobby,
+    /// Partyline: a line of chat. A joiner sends it to the host, which
+    /// fills in `from` with the name it knows them by and passes it on.
+    /// An empty `from` is a notice from the host (someone joined or left).
+    Chat { from: String, text: String },
     /// Keeps idle lobby connections from timing out.
     Ping,
 }
@@ -93,6 +97,7 @@ mod tests {
                 alive: true,
             }),
             Msg::Over { winner: None, eliminated: vec![1, 0] },
+            Msg::Chat { from: "a".into(), text: "gg".into() },
         ];
         for m in msgs {
             assert_eq!(decode(&encode(&m)), Some(m));
