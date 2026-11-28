@@ -50,6 +50,8 @@ pub struct SlotSpec {
 pub enum Notice {
     Player(usize, Event),
     Attack { from: usize, to: Option<usize>, attack: Attack },
+    /// Sudden death has begun (`first`) or raised another line.
+    SuddenDeath { first: bool },
 }
 
 pub struct Outcome {
@@ -73,6 +75,8 @@ pub struct Match {
     settings: Settings,
     eliminated: Vec<usize>,
     sync_timer: i64,
+    /// When the next sudden-death line rises, in match time.
+    sudden_next: i64,
 }
 
 impl Match {
@@ -86,6 +90,7 @@ impl Match {
                 p.team = 0;
             }
         }
+        let sudden_next = settings.sudden_death_ms;
         let slots = players
             .into_iter()
             .map(|s| Slot {
@@ -108,6 +113,7 @@ impl Match {
             settings,
             eliminated: Vec::new(),
             sync_timer: 0,
+            sudden_next,
         }
     }
 
@@ -152,6 +158,8 @@ impl Match {
             }
         }
 
+        self.sudden_death();
+
         for i in 0..self.slots.len() {
             if !self.slots[i].owned {
                 continue;
@@ -180,6 +188,31 @@ impl Match {
                     self.send_state(i);
                 }
             }
+        }
+    }
+
+    /// Milliseconds until sudden death, `Some(0)` once it is on, `None` when
+    /// it is off for this match.
+    pub fn sudden_death_in(&self) -> Option<i64> {
+        (self.settings.sudden_death_ms > 0 && self.slots.len() > 1)
+            .then(|| (self.settings.sudden_death_ms - self.elapsed_ms).max(0))
+    }
+
+    /// Past the sudden-death time, every field gets a junk line at each
+    /// interval. Each machine raises lines in the fields it owns by its own
+    /// clock, the way classic lines are applied by the target's owner.
+    fn sudden_death(&mut self) {
+        if self.sudden_death_in().is_none() || self.elapsed_ms < self.sudden_next {
+            return;
+        }
+        let first = self.sudden_next == self.settings.sudden_death_ms;
+        self.sudden_next += self.settings.sudden_death_every_ms.max(1000);
+        if first {
+            self.say("Sudden death! A line rises every few seconds".into());
+        }
+        self.notices.push(Notice::SuddenDeath { first });
+        for s in self.slots.iter_mut().filter(|s| s.owned && s.player.alive) {
+            s.player.receive(Attack::ClassicLines(1));
         }
     }
 
@@ -507,7 +540,33 @@ mod tests {
         assert_eq!(m.slots[2].player.field.stack_height(), 2);
     }
 
-        /// Everyone on one team is no teams at all.
+        /// Sudden death raises a line in every field at the set times, and
+    /// only in multi-player rounds.
+    #[test]
+    fn sudden_death_raises_lines() {
+        let mut s = Settings::default();
+        s.sudden_death_ms = 2000;
+        s.sudden_death_every_ms = 1000;
+        let specs = (0..2).map(|i| SlotSpec { name: format!("p{i}"), team: 0, bot: None, owned: true }).collect();
+        let mut m = Match::new(s.clone(), specs, 3, true);
+        let mut firsts = 0;
+        let mut lines = 0;
+        for _ in 0..(4500 / 16) {
+            m.tick(16);
+            for n in m.notices.drain(..) {
+                if let Notice::SuddenDeath { first } = n {
+                    lines += 1;
+                    firsts += first as i32;
+                }
+            }
+        }
+        assert_eq!((firsts, lines), (1, 3), "lines at 2 s, 3 s and 4 s");
+        assert_eq!(m.sudden_death_in(), Some(0));
+        let alone = Match::new(s, vec![SlotSpec { name: "me".into(), team: 0, bot: None, owned: true }], 3, true);
+        assert_eq!(alone.sudden_death_in(), None);
+    }
+
+    /// Everyone on one team is no teams at all.
     #[test]
     fn one_team_is_no_teams() {
         let mut specs = bots(3, 1, |_| true);

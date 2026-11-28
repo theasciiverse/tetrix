@@ -13,7 +13,7 @@ use crate::engine::settings::Settings;
 use serde::{Deserialize, Serialize};
 
 /// Bumped on any incompatible change; the host rejects mismatched joiners.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PieceWire {

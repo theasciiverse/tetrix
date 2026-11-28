@@ -61,10 +61,15 @@ Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 
 Classic rules are on: clearing 2, 3 or 4 lines at once adds 1, 2 or 4 junk lines to everyone else.
 
+**Sudden death:** a round still going after ten minutes turns nasty. A junk line rises in
+every field every ten seconds until someone cracks. The HUD counts down the last two
+minutes; `--sudden-death S` changes the wait (0 turns it off).
+
 ## Options
 
 `tetrix --help` lists them: `--solo`, `--host`, `--join [id]`, `--bots N`, `--skill N`, `--teams T`,
-`--name`, `--level N`, `--classic-delay`, `--slide`, `--no-classic`, `--noshadow`, `--seed N`.
+`--name`, `--level N`, `--classic-delay`, `--slide`, `--no-classic`, `--sudden-death S`,
+`--noshadow`, `--seed N`.
 
 Session log for bug reports: `RUST_LOG=debug tetrix 2>tetrix.log`
 

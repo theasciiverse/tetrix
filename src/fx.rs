@@ -106,6 +106,14 @@ impl Fx {
                 }
             }
             Notice::Player(_, _) => {}
+            Notice::SuddenDeath { first } => {
+                if *first {
+                    self.banner = Some(("SUDDEN DEATH".into(), Color::Rgb(255, 60, 60), 2.0));
+                    self.screen_flash = 0.3;
+                }
+                self.shake = self.shake.max(0.12);
+                self.border_flash = Some((Color::Rgb(255, 176, 0), 0.25));
+            }
         }
     }
 

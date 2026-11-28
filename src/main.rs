@@ -909,6 +909,7 @@ With no options Tetrix opens its menu: play solo, host a LAN game, or join one.
   --classic-delay 600 ms pause before each new piece, like classic TetriNET
   --slide         let hard-dropped pieces slide before locking
   --no-classic    disable classic-rules line sending on multi-line clears
+  --sudden-death S  seconds before a junk line rises every 10 s (default 600, 0 off)
   --noshadow      hide the landing shadow
   --seed N        fixed random seed (solo)
 
@@ -980,6 +981,7 @@ fn parse_args() -> (App, Launch) {
             "--classic-delay" => app.settings.spawn_delay_ms = 600,
             "--slide" => app.settings.slide = true,
             "--no-classic" => app.settings.classic = false,
+            "--sudden-death" => app.settings.sudden_death_ms = num("--sudden-death").min(86_400) as i64 * 1000,
             "--noshadow" => app.shadow = false,
             "--solo" => launch = Launch::Solo,
             "--host" => launch = Launch::Host,

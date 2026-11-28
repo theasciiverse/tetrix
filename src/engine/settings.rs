@@ -28,6 +28,10 @@ pub struct Settings {
     /// Let a hard-dropped piece slide for one gravity step before locking
     /// (tetrinet-0.11's default; the Windows client never slid).
     pub slide: bool,
+    /// Sudden death: after this long a junk line rises in every field every
+    /// `sudden_death_every_ms` (jetrix's 600 s and 10 s). 0 turns it off.
+    pub sudden_death_ms: i64,
+    pub sudden_death_every_ms: i64,
 }
 
 impl Default for Settings {
@@ -48,6 +52,8 @@ impl Default for Settings {
             special_freq: [31, 21, 1, 13, 1, 14, 1, 7, 11],
             spawn_delay_ms: 0,
             slide: false,
+            sudden_death_ms: 600_000,
+            sudden_death_every_ms: 10_000,
         }
     }
 }

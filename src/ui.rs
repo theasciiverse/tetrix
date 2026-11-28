@@ -695,6 +695,17 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     lines.push(stat("level", format!("{} (speed {})", p.level, p.speed_level)));
     lines.push(stat("lines", p.lines.to_string()));
     lines.push(stat("alive", format!("{}/{}", g.mat.alive().count(), g.mat.slots.len())));
+    match g.mat.sudden_death_in() {
+        Some(0) => lines.push(Line::from(vec![
+            Span::styled(format!("{:<7}", "sudden"), Style::new().fg(DIM)),
+            Span::styled("DEATH", Style::new().fg(RED).add_modifier(Modifier::BOLD)),
+        ])),
+        Some(ms) if ms <= 120_000 => {
+            let secs = (ms + 999) / 1000;
+            lines.push(stat("sudden", format!("in {}:{:02}", secs / 60, secs % 60)));
+        }
+        _ => {}
+    }
     let team = g.mat.slots[g.me].team;
     if team != 0 {
         lines.push(Line::from(vec![Span::styled(format!("{:<7}", "team"), Style::new().fg(DIM)), team_span(team)]));
