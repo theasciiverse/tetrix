@@ -36,6 +36,22 @@ round and you watch it too, then play the next one.
 
 Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 
+## Three games in one
+
+Pick the mode on the menu (or `--mode`); the host picks it in the lobby with `m`.
+Everything else comes along: network play, teams, sudden death, bots, watching.
+
+- **Tetrix**: the TetriNET brawl above, specials and all.
+- **Bugfix**: your board is crawling with bugs (`}{`). Drop two-colour capsules and
+  line up four of a colour, bugs included, to squash them. Halves left hanging fall
+  and can clear again. Fix every bug to clear the stage; against others, the first
+  to a clean board wins, and clearing two or more lines in one go drops junk halves
+  on everyone else.
+- **Gloop**: blob pairs in four colours. Four touching pop, the blobs above fall, and
+  if they pop too that's a chain. Chains bury the others in grey gunk, which only
+  goes when blobs pop right next to it; your own chains cancel gunk headed your way.
+  Fill the third column to the top and you're done.
+
 ## Keys
 
 | Key | |
@@ -43,8 +59,8 @@ Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 | Left / Right | move |
 | Up, x / z | rotate clockwise / counter-clockwise |
 | Down / Space | soft drop / hard drop |
-| 1-6 | fire your front special at player N (your own number for defensive ones) |
-| d | discard the front special |
+| 1-6 | Tetrix: fire your front special at player N (your own number for defensive ones) |
+| d | Tetrix: discard the front special |
 | s | toggle the landing shadow |
 | t | talk to the others (network games; also in the lobby) |
 | Left / Right | once you're out: who to watch |
@@ -72,7 +88,7 @@ minutes; `--sudden-death S` changes the wait (0 turns it off).
 
 ## Options
 
-`tetrix --help` lists them: `--solo`, `--host`, `--join [id]`, `--bots N`, `--skill N`, `--teams T`,
+`tetrix --help` lists them: `--solo`, `--host`, `--join [id]`, `--mode M`, `--bots N`, `--skill N`, `--teams T`,
 `--name`, `--level N`, `--classic-delay`, `--slide`, `--no-classic`, `--sudden-death S`,
 `--noshadow`, `--seed N`.
 

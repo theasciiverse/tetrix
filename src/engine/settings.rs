@@ -1,7 +1,52 @@
 //! Game settings, mirroring the TetriNET server's "newgame" parameters.
 
+/// What is played: the TetriNET game, or one of the two pair modes on the
+/// same match, network and effects (see `duo.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
+    /// Tetrominoes, specials, classic lines.
+    #[default]
+    Tetrix,
+    /// Two-colour capsules against bugs: four of a colour in a line clear,
+    /// and the first to fix every bug wins.
+    Bugfix,
+    /// Blob pairs: four of a colour touching pop, falling blobs chain, and
+    /// chains bury the others in gunk.
+    Gloop,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Tetrix, Mode::Bugfix, Mode::Gloop];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Tetrix => "Tetrix",
+            Mode::Bugfix => "Bugfix",
+            Mode::Gloop => "Gloop",
+        }
+    }
+
+    /// Board width and height.
+    pub fn size(self) -> (usize, usize) {
+        match self {
+            Mode::Tetrix => (12, 22),
+            Mode::Bugfix => (8, 16),
+            Mode::Gloop => (6, 12),
+        }
+    }
+
+    pub fn next(self) -> Mode {
+        Mode::ALL[(self as usize + 1) % Mode::ALL.len()]
+    }
+
+    pub fn prev(self) -> Mode {
+        Mode::ALL[(self as usize + Mode::ALL.len() - 1) % Mode::ALL.len()]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Settings {
+    pub mode: Mode,
     pub initial_level: u32,
     pub lines_per_level: u32,
     pub level_inc: u32,
@@ -37,6 +82,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            mode: Mode::Tetrix,
             // Level/special/classic values are tetrinet-0.11's server defaults.
             initial_level: 1,
             lines_per_level: 2,

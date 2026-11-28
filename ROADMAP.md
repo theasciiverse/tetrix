@@ -1,8 +1,8 @@
 # Roadmap
 
-Tetrix is at 0.6.0 (2026-10-28): it plays well solo and on a LAN, and the
-rest of the planned game is still to build. 1.0.0 is when everything below
-is in.
+Tetrix is at 0.9.0 (2026-11-28): every mode and feature planned for 1.0 is
+built; what is left is playing it on real networks and tuning it. 1.0.0 is
+when everything below is in.
 
 ## 0.6.0: built
 
@@ -27,8 +27,11 @@ is in.
 
 ## 0.9.0: the other two modes
 
-- [ ] Dr Mario: pills and viruses on the same engine
-- [ ] Puyo Puyo: blob pairs and chains
+- [x] Bugfix: two-colour capsules against bugs on the same engine; four of a
+  colour in a line clear, the first to fix every bug wins, two or more lines
+  in a turn send junk halves
+- [x] Gloop: blob pairs and chains; four touching pop, chains bury the others
+  in gunk, your own chains cancel gunk on its way to you
 
 ## 1.0.0
 
@@ -38,5 +41,5 @@ is in.
 
 ## After 1.0
 
-- [ ] Mixed mode: each player picks Tetrix, Dr Mario or Puyo Puyo, and
+- [ ] Mixed mode: each player picks Tetrix, Bugfix or Gloop, and
   attacks cross between them. Needs its own design pass first.

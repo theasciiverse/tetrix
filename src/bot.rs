@@ -5,8 +5,10 @@
 //! bot then walks the piece there one key press at a time at a human-ish
 //! pace, so it plays by the same rules and timings as you.
 
+use crate::engine::duo::{self, Pair};
 use crate::engine::field::{Field, WIDTH};
 use crate::engine::piece::PieceKind;
+use crate::engine::settings::Mode;
 use crate::engine::special::Special;
 use crate::game::Slot;
 use rand::{rngs::SmallRng, Rng, SeedableRng};
@@ -62,6 +64,10 @@ impl Bot {
         if !slots[me].player.alive {
             return None;
         }
+        if slots[me].player.mode != Mode::Tetrix {
+            self.update_duo(dt, &mut slots[me].player);
+            return None;
+        }
         self.special_cooldown -= dt;
         let special = if self.special_cooldown <= 0 && !slots[me].player.inventory.is_empty() {
             self.special_cooldown = self.rng.gen_range(900..2600);
@@ -104,6 +110,61 @@ impl Bot {
         }
         self.cooldown = self.skill.move_ms;
         special
+    }
+
+    /// Bugfix and Gloop: pick a turn and column for the pair by trying
+    /// every one, then walk it there key by key like a person.
+    fn update_duo(&mut self, dt: i64, p: &mut crate::engine::player::Player) {
+        self.cooldown -= dt;
+        if self.cooldown > 0 {
+            return;
+        }
+        let Some(pair) = p.pair else { return };
+        let plan = match self.plan {
+            Some(plan) if plan.serial == p.piece_serial => plan,
+            _ => {
+                let (rot, x) = self.best_pair(&p.field, p.mode, pair);
+                self.plan = Some(Plan { serial: p.piece_serial, rot, x });
+                // Pairs come slower than tetrominoes: think a little longer.
+                self.cooldown = self.skill.think_ms * 3 / 2;
+                return;
+            }
+        };
+        let moved = if pair.rot as usize != plan.rot {
+            p.rotate(1)
+        } else if pair.x < plan.x {
+            p.shift(1)
+        } else if pair.x > plan.x {
+            p.shift(-1)
+        } else {
+            p.hard_drop();
+            true
+        };
+        if !moved {
+            p.hard_drop();
+        }
+        self.cooldown = self.skill.move_ms;
+    }
+
+    fn best_pair(&mut self, field: &Field, mode: Mode, pair: Pair) -> (usize, i32) {
+        let mut best = (f64::MIN, pair.rot as usize, pair.x);
+        let w = field.width() as i32;
+        for rot in 0..4u8 {
+            for x in -1..=w {
+                let start = Pair { rot, x, ..pair };
+                if !start.fits(field, mode) {
+                    continue;
+                }
+                let landed = start.dropped(field, mode);
+                let o = duo::simulate(field, mode, landed);
+                let noise = if self.skill.noise > 0.0 { self.rng.gen_range(0.0..self.skill.noise * 4.0) } else { 0.0 };
+                let score = evaluate_duo(mode, field, &landed, &o) + noise;
+                if score > best.0 {
+                    best = (score, rot as usize, x);
+                }
+            }
+        }
+        (best.1, best.2)
     }
 
     fn best_placement(&mut self, field: &Field, kind: PieceKind, y0: i32) -> (usize, i32) {
@@ -176,6 +237,51 @@ impl Bot {
             BotSpecial::Discard
         })
     }
+}
+
+/// How good a pair placement looks: what it clears now, how well its
+/// colours sit with their neighbours for later, and how high it leaves
+/// the stack.
+fn evaluate_duo(mode: Mode, before: &Field, landed: &Pair, o: &duo::Outcome) -> f64 {
+    let f = &o.field;
+    let h = f.column_heights();
+    let tallest = *h.iter().max().unwrap_or(&0) as f64;
+    let total: usize = h.iter().sum();
+    let mut score = -0.3 * total as f64 - 0.6 * tallest;
+    // Colours next to their own kind are worth something before they pop.
+    let mut touching = 0.0;
+    let mut covering = 0.0;
+    for (x, y, c) in landed.cells(mode) {
+        let col = duo::colour(mode, c);
+        for (dx, dy) in [(-1, 0), (1, 0), (0, 1)] {
+            let (nx, ny) = (x + dx, y + dy);
+            if before.inside(nx, ny) {
+                let n = duo::colour(mode, before.get(nx as usize, ny as usize));
+                if n == col {
+                    touching += 1.0;
+                } else if n != 0 && dy == 1 {
+                    covering += 1.0;
+                }
+            }
+        }
+    }
+    match mode {
+        Mode::Bugfix => {
+            score += 40.0 * o.bugs as f64 + 4.0 * o.popped as f64 + 3.0 * touching - 2.5 * covering;
+            // Don't build up to the mouth of the bottle.
+            if h[3].max(h[4]) as f64 > f.height() as f64 - 4.0 {
+                score -= 200.0;
+            }
+        }
+        _ => {
+            score += 6.0 * (o.chain * o.chain) as f64 + 1.5 * o.popped as f64 + 2.5 * touching - 0.8 * covering;
+            let (dx, _) = duo::GLOOP_DEATH;
+            if h[dx] as f64 > f.height() as f64 - 3.0 {
+                score -= 300.0;
+            }
+        }
+    }
+    score
 }
 
 /// Higher is better. Weights from Yiyuan Lee's well-known genetic-algorithm

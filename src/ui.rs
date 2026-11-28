@@ -6,9 +6,11 @@
 //! minis (one terminal row per two field rows) to full-size boards when
 //! there is room.
 
+use crate::engine::duo::{self, Link, Pair, GUNK};
 use crate::engine::field::{Field, EMPTY, HEIGHT, SPECIAL_BASE, WIDTH};
 use crate::engine::piece::PieceKind;
 use crate::engine::player::Player;
+use crate::engine::settings::Mode;
 use crate::engine::special::Special;
 use crate::game::team_letter;
 use crate::{App, Game, MenuItem, Screen, ARRANGEMENTS, CUSTOM, MENU, SKILL_NAMES};
@@ -58,6 +60,40 @@ pub fn cell_color(c: u8) -> Color {
         5 => Color::Rgb(235, 60, 60),
         c if c >= SPECIAL_BASE => Color::Rgb(235, 235, 235),
         _ => BG,
+    }
+}
+
+const BUG_RED: Color = Color::Rgb(235, 60, 60);
+const BUG_YELLOW: Color = Color::Rgb(240, 210, 40);
+const BUG_BLUE: Color = Color::Rgb(60, 130, 255);
+const BLOB_GREEN: Color = Color::Rgb(60, 205, 90);
+const GUNK_GREY: Color = Color::Rgb(125, 125, 138);
+
+/// A cell's colour in any mode.
+pub fn color_of(mode: Mode, c: u8) -> Color {
+    match mode {
+        Mode::Tetrix => cell_color(c),
+        Mode::Bugfix => match duo::colour(mode, c) {
+            1 => BUG_RED,
+            2 => BUG_YELLOW,
+            3 => BUG_BLUE,
+            _ => BG,
+        },
+        Mode::Gloop if c == GUNK => GUNK_GREY,
+        Mode::Gloop => match c {
+            1 => BUG_RED,
+            2 => BLOB_GREEN,
+            3 => BUG_BLUE,
+            4 => BUG_YELLOW,
+            _ => BG,
+        },
+    }
+}
+
+fn darker(c: Color) -> Color {
+    match c {
+        Color::Rgb(r, g, b) => Color::Rgb(r / 4, g / 4, b / 4),
+        c => c,
     }
 }
 
@@ -124,10 +160,10 @@ fn logo_lines() -> Vec<Line<'static>> {
 }
 
 fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
-    let r = centered(area, 52, 23);
+    let r = centered(area, 52, 25);
     let mut lines = logo_lines();
     lines.push(Line::from(""));
-    lines.push(Line::from(Span::styled("TetriNET for the terminal. Up to six players.", Style::new().fg(DIM))));
+    lines.push(Line::from(Span::styled(mode_blurb(app.settings.mode), Style::new().fg(DIM))));
     lines.push(Line::from(""));
     for (k, item) in MENU.iter().enumerate() {
         let sel = k == app.menu_sel;
@@ -141,6 +177,7 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
             Line::from(vec![Span::styled(format!("{marker}{label:<13}"), style), Span::styled(h, Style::new().fg(DIM))])
         };
         let line = match item {
+            MenuItem::Mode => adjust("Mode", app.settings.mode.name().to_string()),
             MenuItem::Solo => hint("Play solo", format!("vs {} bot{}", app.bots, if app.bots == 1 { "" } else { "s" })),
             MenuItem::Host => hint("Host a game", "others on your network see it".into()),
             MenuItem::Join => hint("Join a game", "find games on your network".into()),
@@ -155,7 +192,7 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
             MenuItem::Quit => Line::from(Span::styled(format!("{marker}Quit"), style)),
         };
         lines.push(line);
-        if matches!(item, MenuItem::Join | MenuItem::Teams) {
+        if matches!(item, MenuItem::Mode | MenuItem::Join | MenuItem::Teams) {
             lines.push(Line::from(""));
         }
     }
@@ -164,6 +201,14 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
         Style::new().fg(DIM),
     )));
     f.render_widget(Paragraph::new(lines), r);
+}
+
+fn mode_blurb(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Tetrix => "TetriNET for the terminal. Up to six players.",
+        Mode::Bugfix => "Capsules against bugs. Fix them all first.",
+        Mode::Gloop => "Blobs pop in fours. Chain them, bury the rest.",
+    }
 }
 
 // ---- LAN browser -----------------------------------------------------------
@@ -231,11 +276,17 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(block, r);
 
     let ok = s.connected && !s.status.starts_with("Network problem") && !s.status.starts_with("Opening");
+    let mode_line = Line::from(vec![
+        Span::styled("   mode  ", Style::new().fg(DIM)),
+        Span::styled(s.mode.name(), Style::new().fg(GREEN).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("   {}", mode_blurb(s.mode)), Style::new().fg(DIM)),
+    ]);
     let mut lines = vec![
         Line::from(vec![
             Span::styled(format!(" {} ", if ok { '●' } else { spinner() }), Style::new().fg(if ok { GREEN } else { AMBER })),
             Span::styled(s.status.clone(), Style::new().fg(TEXT)),
         ]),
+        mode_line,
         Line::from(""),
     ];
     // The joiner can't know their own slot until a round starts, so "you"
@@ -296,7 +347,9 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
             key("Tab"),
             txt(" their team   ".into()),
             key("a"),
-            txt(format!(" teams ({arrangement})")),
+            txt(format!(" teams ({arrangement})   ")),
+            key("m"),
+            txt(" mode".into()),
         ]));
         lines.push(Line::from(""));
         lines.push(Line::from(txt("  Same network: they pick \"Join a game\" and see this game listed.".into())));
@@ -385,44 +438,54 @@ struct Layout {
     full: bool,
     cols: u16,
     rows: u16,
+    /// The board's size in cells (12x22 in Tetrix, smaller in the pair modes).
+    fw: u16,
+    fh: u16,
 }
 
 impl Layout {
     fn main_w(self) -> u16 {
-        WIDTH as u16 * 2 * self.s + 2
+        self.fw * 2 * self.s + 2
     }
     fn main_h(self) -> u16 {
-        HEIGHT as u16 * self.s + 2
+        self.fh * self.s + 2
+    }
+    /// The HUD needs room for its stats and log even beside a small board.
+    fn hud_h(self) -> u16 {
+        (self.main_h() + 3).max(25)
     }
     fn mini_w(self) -> u16 {
         if self.full {
-            WIDTH as u16 * 2 + 2
+            self.fw * 2 + 2
         } else {
-            WIDTH as u16 + 2
+            self.fw + 2
         }
     }
     fn mini_h(self) -> u16 {
         if self.full {
-            HEIGHT as u16 + 2
+            self.fh + 2
         } else {
-            HEIGHT as u16 / 2 + 2
+            self.fh.div_ceil(2) + 2
         }
     }
     fn width(self) -> u16 {
         self.main_w() + 1 + HUD_W + if self.cols > 0 { 1 + self.cols * self.mini_w() } else { 0 }
     }
     fn height(self) -> u16 {
-        1 + (self.main_h() + 3).max(self.rows * (self.mini_h() + 1))
+        1 + self.hud_h().max(self.rows * (self.mini_h() + 1))
     }
 
     /// The biggest arrangement that fits: your board first, then
     /// full-size opponents, then fewest rows of opponents.
-    fn fit(area: Rect, opponents: u16) -> Option<Layout> {
-        for s in (1..=3).rev() {
+    fn fit(area: Rect, opponents: u16, mode: Mode) -> Option<Layout> {
+        let (fw, fh) = mode.size();
+        let (fw, fh) = (fw as u16, fh as u16);
+        let biggest = if fh <= 16 { 4 } else { 3 };
+        for s in (1..=biggest).rev() {
             for full in [true, false] {
                 for cols in (opponents.min(1)..=opponents).rev() {
                     let rows = if cols == 0 { 0 } else { opponents.div_ceil(cols) };
-                    let l = Layout { s, full, cols, rows };
+                    let l = Layout { s, full, cols, rows, fw, fh };
                     if l.width() <= area.width && l.height() <= area.height {
                         return Some(l);
                     }
@@ -435,8 +498,17 @@ impl Layout {
 
 fn draw_game(f: &mut Frame, app: &App, g: &Game, area: Rect) {
     let opponents = g.mat.slots.len().saturating_sub(1) as u16;
-    let Some(lay) = Layout::fit(area, opponents) else {
-        let min = Layout { s: 1, full: false, cols: opponents.min(3), rows: opponents.div_ceil(3) };
+    let mode = g.mat.slots[g.view].player.mode;
+    let Some(lay) = Layout::fit(area, opponents, mode) else {
+        let (fw, fh) = mode.size();
+        let min = Layout {
+            s: 1,
+            full: false,
+            cols: opponents.min(3),
+            rows: opponents.div_ceil(3),
+            fw: fw as u16,
+            fh: fh as u16,
+        };
         let msg =
             format!("Tetrix needs a {}x{} terminal (this one is {}x{})", min.width(), min.height(), area.width, area.height);
         f.render_widget(Paragraph::new(msg).alignment(Alignment::Center).wrap(Wrap { trim: true }), area);
@@ -449,6 +521,10 @@ fn draw_game(f: &mut Frame, app: &App, g: &Game, area: Rect) {
 
     let mut title = vec![
         Span::styled(" TETRIX ", Style::new().fg(Color::Black).bg(GREEN).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            if mode == Mode::Tetrix { String::new() } else { format!(" {} ", mode.name().to_uppercase()) },
+            Style::new().fg(GREEN).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(format!("  round {}  ", g.round), Style::new().fg(DIM)),
     ];
     if let Some(s) = &app.session {
@@ -461,7 +537,7 @@ fn draw_game(f: &mut Frame, app: &App, g: &Game, area: Rect) {
     let main = Rect::new((x0 as i32 + g.fx.shake_offset()).max(0) as u16, y0 + 1, lay.main_w(), lay.main_h());
     draw_main(f, app, g, main, lay.s);
     draw_inventory(f, &g.mat.slots[g.view].player, Rect::new(x0, y0 + 1 + lay.main_h(), lay.main_w(), 3));
-    draw_hud(f, g, Rect::new(x0 + lay.main_w() + 1, y0 + 1, HUD_W, lay.main_h() + 3));
+    draw_hud(f, g, Rect::new(x0 + lay.main_w() + 1, y0 + 1, HUD_W, lay.hud_h()));
 
     let others: Vec<usize> = (0..g.mat.slots.len()).filter(|&i| i != g.view).collect();
     for (k, &i) in others.iter().enumerate() {
@@ -594,6 +670,130 @@ fn draw_board(
     }
 }
 
+/// One `2*s` by `s` tile with rounded edges where asked: half blocks on
+/// the sides at any size, and on the top and bottom rows from size 2.
+fn tile(s: u16, left: bool, right: bool, top: bool, bottom: bool) -> Vec<String> {
+    let (s, cw) = (s as usize, 2 * s as usize);
+    (0..s)
+        .map(|r| {
+            (0..cw)
+                .map(|k| {
+                    if s > 1 && top && r == 0 {
+                        '▄'
+                    } else if s > 1 && bottom && r == s - 1 {
+                        '▀'
+                    } else if left && k == 0 {
+                        '▐'
+                    } else if right && k == cw - 1 {
+                        '▌'
+                    } else {
+                        '█'
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Bugfix and Gloop boards: bugs as `}{`, capsule halves rounded at their
+/// free ends, blobs joined to touching blobs of their colour, gunk grey.
+#[allow(clippy::too_many_arguments)]
+fn draw_duo_board(
+    buf: &mut Buffer,
+    field: &Field,
+    mode: Mode,
+    ox: i32,
+    oy: i32,
+    s: u16,
+    dim: bool,
+    pair: Option<Pair>,
+    ghost: &[(i32, i32, u8)],
+) {
+    let mut f = field.clone();
+    if let Some(p) = pair {
+        for (x, y, c) in p.cells(mode) {
+            if f.inside(x, y) {
+                f.set(x as usize, y as usize, c);
+            }
+        }
+    }
+    let si = s as i32;
+    let cw = 2 * si;
+    let tint = |c: Color| if dim { Color::Rgb(45, 45, 52) } else { c };
+    let at = |x: i32, y: i32| if f.inside(x, y) { f.get(x as usize, y as usize) } else { EMPTY };
+    for y in 0..f.height() as i32 {
+        for x in 0..f.width() as i32 {
+            let c = at(x, y);
+            let (px, py) = (ox + x * cw, oy + y * si);
+            if c == EMPTY {
+                let ghosted = ghost.iter().find(|g| (g.0, g.1) == (x, y) && pair.is_some_and(|p| !p.cells(mode).iter().any(|q| (q.0, q.1) == (x, y))));
+                for r in 0..si {
+                    let (row, style) = match ghosted {
+                        Some(&(_, _, gc)) => ("░".repeat(cw as usize), Style::new().fg(darker(color_of(mode, gc)).max_rgb()).bg(BG)),
+                        None => (
+                            (0..cw).map(|k| if r == si / 2 && k == cw - 1 { '·' } else { ' ' }).collect(),
+                            Style::new().fg(GRID).bg(BG),
+                        ),
+                    };
+                    put(buf, px, py + r, &row, style);
+                }
+                continue;
+            }
+            let color = tint(color_of(mode, c));
+            if mode == Mode::Bugfix && duo::is_bug(c) {
+                // A bug: `}{` on a dark patch of its colour.
+                for r in 0..si {
+                    let mut row = vec![' '; cw as usize];
+                    if r == si / 2 {
+                        let mid = (cw as usize - 2) / 2;
+                        row[mid] = '}';
+                        row[mid + 1] = '{';
+                    }
+                    let style = Style::new().fg(color).bg(if dim { BG } else { darker(color) }).add_modifier(Modifier::BOLD);
+                    put(buf, px, py + r, &row.into_iter().collect::<String>(), style);
+                }
+                continue;
+            }
+            if mode == Mode::Gloop && c == GUNK {
+                for r in 0..si {
+                    put(buf, px, py + r, &"▒".repeat(cw as usize), Style::new().fg(tint(GUNK_GREY)).bg(BG));
+                }
+                continue;
+            }
+            let (l, rt, t, b) = match mode {
+                Mode::Bugfix => match duo::link_of(c) {
+                    Link::Right => (true, false, true, true),
+                    Link::Left => (false, true, true, true),
+                    Link::Down => (true, true, true, false),
+                    Link::Up => (true, true, false, true),
+                    Link::None => (true, true, true, true),
+                },
+                _ => {
+                    let same = |dx: i32, dy: i32| at(x + dx, y + dy) == c;
+                    (!same(-1, 0), !same(1, 0), !same(0, -1), !same(0, 1))
+                }
+            };
+            for (r, row) in tile(s, l, rt, t, b).into_iter().enumerate() {
+                put(buf, px, py + r as i32, &row, Style::new().fg(color).bg(BG));
+            }
+        }
+    }
+}
+
+trait MaxRgb {
+    fn max_rgb(self) -> Color;
+}
+
+impl MaxRgb for Color {
+    /// Ghosts in a dark colour, but never so dark they vanish.
+    fn max_rgb(self) -> Color {
+        match self {
+            Color::Rgb(r, g, b) => Color::Rgb(r.max(50), g.max(50), b.max(55)),
+            c => c,
+        }
+    }
+}
+
 fn draw_main(f: &mut Frame, app: &App, g: &Game, r: Rect, s: u16) {
     let p = &g.mat.slots[g.view].player;
     let border = g.fx.border_flash.map_or(GREEN, |(c, _)| c);
@@ -607,6 +807,11 @@ fn draw_main(f: &mut Frame, app: &App, g: &Game, r: Rect, s: u16) {
     f.render_widget(block, r);
     let buf = f.buffer_mut();
     let (ox, oy) = (inner.x as i32, inner.y as i32);
+    if p.mode != Mode::Tetrix {
+        let ghost = if app.shadow { p.duo_ghost() } else { Vec::new() };
+        draw_duo_board(buf, &p.field, p.mode, ox, oy, s, false, p.pair, &ghost);
+        return;
+    }
     let piece = p.piece.map(|a| (a.kind, a.rot, a.x, a.y));
     let ghost = if app.shadow { p.ghost_y() } else { None };
     draw_board(buf, &p.field, ox, oy, s, false, piece, ghost);
@@ -642,6 +847,10 @@ fn draw_opponent(f: &mut Frame, g: &Game, i: usize, r: Rect, full: bool) {
     f.render_widget(block, r);
     let buf = f.buffer_mut();
 
+    if full && p.mode != Mode::Tetrix {
+        draw_duo_board(buf, &p.field, p.mode, inner.x as i32, inner.y as i32, 1, !p.alive, p.pair, &[]);
+        return;
+    }
     if full {
         let piece = p.piece.map(|a| (a.kind, a.rot, a.x, a.y));
         draw_board(buf, &p.field, inner.x as i32, inner.y as i32, 1, !p.alive, piece, None);
@@ -649,6 +858,13 @@ fn draw_opponent(f: &mut Frame, g: &Game, i: usize, r: Rect, full: bool) {
     }
     // Half-block mini: overlay the falling piece so the field feels live.
     let mut field = p.field.clone();
+    if let Some(q) = p.pair {
+        for (x, y, c) in q.cells(p.mode) {
+            if field.inside(x, y) {
+                field.set(x as usize, y as usize, c);
+            }
+        }
+    }
     if let Some(a) = p.piece {
         for (x, y) in a.kind.data(a.rot).blocks(a.x, a.y) {
             if (0..HEIGHT as i32).contains(&y) && (0..WIDTH as i32).contains(&x) {
@@ -658,23 +874,35 @@ fn draw_opponent(f: &mut Frame, g: &Game, i: usize, r: Rect, full: bool) {
     }
     let shade = |c: u8| {
         if p.alive {
-            cell_color(c)
+            color_of(p.mode, c)
         } else if c == EMPTY {
             BG
         } else {
             Color::Rgb(45, 45, 52)
         }
     };
-    for row in 0..HEIGHT / 2 {
-        for x in 0..WIDTH {
+    for row in 0..field.height().div_ceil(2) {
+        for x in 0..field.width() {
             let top = field.get(x, row * 2);
-            let bot = field.get(x, row * 2 + 1);
+            let bot = if row * 2 + 1 < field.height() { field.get(x, row * 2 + 1) } else { EMPTY };
             put(buf, inner.x as i32 + x as i32, inner.y as i32 + row as i32, "▀", Style::new().fg(shade(top)).bg(shade(bot)));
         }
     }
 }
 
 fn draw_inventory(f: &mut Frame, p: &Player, r: Rect) {
+    if p.mode != Mode::Tetrix {
+        // The pair modes have no specials: show the junk on its way instead.
+        let shown = (p.pending as usize).min(r.width.saturating_sub(4) as usize);
+        let (glyph, color) = if p.mode == Mode::Gloop { ("●", GUNK_GREY) } else { ("▐▌", RED) };
+        let per = glyph.chars().count();
+        let line = Line::from(Span::styled(glyph.repeat(shown / per), Style::new().fg(color)));
+        let block = Block::bordered()
+            .border_style(Style::new().fg(if p.pending > 0 { RED } else { DARK_GREEN }))
+            .title(Span::styled(format!(" incoming {} ", p.pending), Style::new().fg(DIM)));
+        f.render_widget(Paragraph::new(line).block(block), r);
+        return;
+    }
     let mut spans = Vec::new();
     for (k, s) in p.inventory.iter().enumerate() {
         let style = if k == 0 {
@@ -694,7 +922,9 @@ fn draw_inventory(f: &mut Frame, p: &Player, r: Rect) {
 fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     let p = &g.mat.slots[g.view].player;
     let mut lines = vec![Line::from(Span::styled("NEXT", Style::new().fg(DIM)))];
-    if g.mat.slots[g.view].owned {
+    if g.mat.slots[g.view].owned && p.mode != Mode::Tetrix {
+        lines.extend(next_pair_lines(p.mode, p.next_pair));
+    } else if g.mat.slots[g.view].owned {
         lines.extend(next_piece_lines(p.next));
     } else {
         // A player on another machine: their next piece isn't sent.
@@ -704,8 +934,25 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     let stat = |k: &str, v: String| {
         Line::from(vec![Span::styled(format!("{k:<7}"), Style::new().fg(DIM)), Span::styled(v, Style::new().fg(GREEN))])
     };
-    lines.push(stat("level", format!("{} (speed {})", p.level, p.speed_level)));
-    lines.push(stat("lines", p.lines.to_string()));
+    match p.mode {
+        Mode::Tetrix => {
+            lines.push(stat("level", format!("{} (speed {})", p.level, p.speed_level)));
+            lines.push(stat("lines", p.lines.to_string()));
+        }
+        Mode::Bugfix => {
+            lines.push(stat("stage", p.level.to_string()));
+            lines.push(stat("bugs", format!("{} left", duo::bugs_left(&p.field))));
+            lines.push(stat("fixed", p.lines.to_string()));
+        }
+        Mode::Gloop => {
+            lines.push(stat("popped", p.lines.to_string()));
+            // Best chain and score aren't sent for players on other machines.
+            if g.mat.slots[g.view].owned {
+                lines.push(stat("chain", format!("best {}", p.best_chain)));
+                lines.push(stat("score", p.score.to_string()));
+            }
+        }
+    }
     lines.push(stat("alive", format!("{}/{}", g.mat.alive().count(), g.mat.slots.len())));
     match g.mat.sudden_death_in() {
         Some(0) => lines.push(Line::from(vec![
@@ -724,6 +971,7 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     }
     lines.push(Line::from(""));
     match p.inventory.front() {
+        _ if p.mode != Mode::Tetrix => {}
         Some(s) => {
             let (what, color) = if s.is_defensive() {
                 (format!("use on self: {}", g.view + 1), GREEN)
@@ -776,6 +1024,17 @@ fn wrap(msg: &str, width: usize) -> Vec<String> {
         out.push(cur);
     }
     out.into_iter().enumerate().map(|(k, l)| if k == 0 { l } else { format!("  {l}") }).collect()
+}
+
+fn next_pair_lines(mode: Mode, (a, b): (u8, u8)) -> Vec<Line<'static>> {
+    let cell = |c: u8| match mode {
+        Mode::Bugfix => Span::styled("██", Style::new().fg(color_of(mode, duo::HALF | c))),
+        _ => Span::styled("▐▌", Style::new().fg(color_of(mode, c))),
+    };
+    match mode {
+        Mode::Bugfix => vec![Line::from(vec![Span::raw("  "), cell(a), cell(b)]), Line::from("")],
+        _ => vec![Line::from(vec![Span::raw("  "), cell(b)]), Line::from(vec![Span::raw("  "), cell(a)])],
+    }
 }
 
 fn next_piece_lines(kind: PieceKind) -> Vec<Line<'static>> {
@@ -845,8 +1104,8 @@ fn draw_help(f: &mut Frame, area: Rect) {
         k("z", "rotate counter-clockwise"),
         k("Down", "soft drop"),
         k("Space", "hard drop"),
-        k("1-6", "use front special on player N"),
-        k("d", "discard front special"),
+        k("1-6", "Tetrix: use front special on player N"),
+        k("d", "Tetrix: discard front special"),
         k("s", "toggle piece shadow"),
         k("p", "pause (solo only)"),
         k("t", "talk (network games)"),
@@ -872,12 +1131,16 @@ mod tests {
 
     #[test]
     fn layout_grows_with_the_terminal() {
-        let small = Layout::fit(Rect::new(0, 0, 100, 30), 5).unwrap();
+        let small = Layout::fit(Rect::new(0, 0, 100, 30), 5, Mode::Tetrix).unwrap();
         assert_eq!((small.s, small.full), (1, false));
-        let big = Layout::fit(Rect::new(0, 0, 175, 52), 5).unwrap();
+        let big = Layout::fit(Rect::new(0, 0, 175, 52), 5, Mode::Tetrix).unwrap();
         assert!(big.s >= 2, "{big:?}");
-        let huge = Layout::fit(Rect::new(0, 0, 260, 75), 5).unwrap();
+        let huge = Layout::fit(Rect::new(0, 0, 260, 75), 5, Mode::Tetrix).unwrap();
         assert_eq!(huge.s, 3, "{huge:?}");
-        assert!(Layout::fit(Rect::new(0, 0, 60, 20), 5).is_none());
+        assert!(Layout::fit(Rect::new(0, 0, 60, 20), 5, Mode::Tetrix).is_none());
+        // The smaller boards of the pair modes get bigger cells in the same room.
+        let gloop = Layout::fit(Rect::new(0, 0, 175, 52), 5, Mode::Gloop).unwrap();
+        assert!(gloop.s > big.s, "{gloop:?}");
+        assert!(Layout::fit(Rect::new(0, 0, 100, 30), 5, Mode::Bugfix).is_some());
     }
 }

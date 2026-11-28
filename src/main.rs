@@ -15,7 +15,7 @@ mod proto;
 mod ui;
 
 use bot::{Bot, Skill};
-use engine::settings::Settings;
+use engine::settings::{Mode, Settings};
 use fx::Fx;
 use game::{Match, Notice, SlotSpec, MAX_PLAYERS, TEAMS};
 use net::{ClientId, Cmd, Evt, Net};
@@ -41,6 +41,7 @@ pub enum Screen {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum MenuItem {
+    Mode,
     Solo,
     Host,
     Join,
@@ -51,7 +52,8 @@ pub enum MenuItem {
     Quit,
 }
 
-pub const MENU: [MenuItem; 8] = [
+pub const MENU: [MenuItem; 9] = [
+    MenuItem::Mode,
     MenuItem::Solo,
     MenuItem::Host,
     MenuItem::Join,
@@ -165,6 +167,8 @@ pub struct Session {
     pub arrangement: u8,
     /// Host: the lobby row picked with the arrow keys.
     pub sel: usize,
+    /// What the next round plays (the host's choice).
+    pub mode: Mode,
     pub connected: bool,
     ping: f32,
 }
@@ -283,9 +287,10 @@ impl App {
 
     fn begin_game(&mut self, mut mat: Match, me: usize, networked: bool, is_host: bool) {
         mat.log.push_back("Get ready...".into());
+        let mode = mat.slots.first().map_or(Mode::Tetrix, |s| s.player.mode);
         self.game = Some(Game {
             mat,
-            fx: Fx::new(me),
+            fx: Fx::new(me, mode),
             me,
             paused: false,
             round: self.round,
@@ -317,6 +322,7 @@ impl App {
             bot_teams: [0; 5],
             arrangement: self.teams,
             sel: 0,
+            mode: self.settings.mode,
             connected: true,
             ping: 0.0,
         });
@@ -362,7 +368,8 @@ impl App {
         );
         s.sel = s.sel.min(players.len() - 1);
         s.players = players.clone();
-        s.net.send(Cmd::Broadcast(Msg::Lobby { players, in_game }));
+        s.mode = self.settings.mode;
+        s.net.send(Cmd::Broadcast(Msg::Lobby { players, in_game, mode: s.mode }));
         s.net.send(Cmd::Beacon { players: (1 + s.clients.len()) as u8, in_game });
     }
 
@@ -493,7 +500,7 @@ impl App {
         let claims = match &msg {
             Msg::State(st) => Some(st.slot),
             Msg::Special { from, .. } | Msg::Lines { from, .. } => Some(*from),
-            Msg::Lost { slot } => Some(*slot),
+            Msg::Lost { slot } | Msg::Cleared { slot } => Some(*slot),
             _ => None,
         };
         if claims != Some(slot as u8) {
@@ -538,6 +545,7 @@ impl App {
             bot_teams: [0; 5],
             arrangement: 0,
             sel: 0,
+            mode: Mode::Tetrix,
             connected: false,
             ping: 0.0,
         });
@@ -564,9 +572,10 @@ impl App {
                     self.to_menu();
                     self.toast(format!("Host said no: {reason}"));
                 }
-                Msg::Lobby { players, in_game } => {
+                Msg::Lobby { players, in_game, mode } => {
                     let s = self.session.as_mut().unwrap();
                     s.players = players;
+                    s.mode = mode;
                     s.status = if in_game {
                         "A round is running. You're in the next one.".into()
                     } else {
@@ -689,6 +698,7 @@ impl App {
             KeyCode::Char('q') | KeyCode::Esc => self.quit = true,
             KeyCode::Char('?') => self.help = true,
             KeyCode::Enter | KeyCode::Char(' ') => match item {
+                MenuItem::Mode => self.settings.mode = self.settings.mode.next(),
                 MenuItem::Solo => {
                     self.round = 0;
                     self.start_solo()
@@ -702,6 +712,9 @@ impl App {
                 MenuItem::Quit => self.quit = true,
             },
             _ if delta != 0 => match item {
+                MenuItem::Mode => {
+                    self.settings.mode = if delta > 0 { self.settings.mode.next() } else { self.settings.mode.prev() }
+                }
                 MenuItem::Bots => self.bots = (self.bots as i32 + delta).clamp(0, 5) as usize,
                 MenuItem::Skill => self.skill = (self.skill as i32 + delta).clamp(0, 3) as u8,
                 MenuItem::Teams => {
@@ -755,6 +768,11 @@ impl App {
                 }
             }
             KeyCode::Tab if host => self.host_cycle_team(),
+            KeyCode::Char('m') if host => {
+                self.settings.mode = self.settings.mode.next();
+                log::info!("mode -> {:?}", self.settings.mode);
+                self.refresh_lobby();
+            }
             KeyCode::Tab => {
                 // A joiner picks their own team; the host has the final say.
                 let Some(s) = self.session.as_ref() else { return };
@@ -866,7 +884,7 @@ impl App {
             }
             KeyCode::Down | KeyCode::Char('j') => me.step_down(),
             KeyCode::Char(' ') => me.hard_drop(),
-            KeyCode::Char('d') => {
+            KeyCode::Char('d') if me.mode == Mode::Tetrix => {
                 if let Some(s) = me.discard_special() {
                     g.mat.log.push_back(format!("you discarded {}", s.name()));
                 }
@@ -997,7 +1015,8 @@ With no options Tetrix opens its menu: play solo, host a LAN game, or join one.
   --skill N       bot skill 0-3 (default 1)
   --teams T       none, pairs or sides: teams for solo play and a new lobby
   --name NAME     your name (default $USER)
-  --level N       starting level 1-100 (default 1)
+  --mode M        tetrix, bugfix or gloop (default tetrix)
+  --level N       starting level 1-100 (default 1); in Bugfix, the stage
   --classic-delay 600 ms pause before each new piece, like classic TetriNET
   --slide         let hard-dropped pieces slide before locking
   --no-classic    disable classic-rules line sending on multi-line clears
@@ -1021,7 +1040,7 @@ enum Launch {
 fn parse_args() -> (App, Launch) {
     let mut app = App {
         screen: Screen::Menu,
-        menu_sel: 0,
+        menu_sel: 1,
         editing_name: false,
         name: std::env::var("USER").unwrap_or_else(|_| "player".into()),
         bots: 3,
@@ -1059,6 +1078,17 @@ fn parse_args() -> (App, Launch) {
             "--level" => app.settings.initial_level = num("--level").clamp(1, 100) as u32,
             "--seed" => app.seed = Some(num("--seed")),
             "--name" => app.name = args.next().unwrap_or_else(|| usage()),
+            "--mode" => {
+                app.settings.mode = match args.next().as_deref() {
+                    Some("tetrix") => Mode::Tetrix,
+                    Some("bugfix") => Mode::Bugfix,
+                    Some("gloop") => Mode::Gloop,
+                    _ => {
+                        eprintln!("--mode takes tetrix, bugfix or gloop");
+                        usage()
+                    }
+                }
+            }
             "--teams" => {
                 app.teams = match args.next().as_deref() {
                     Some("none") => 0,
@@ -1156,10 +1186,14 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut App) -> std::io::Resul
                 Some(g) if app.screen == Screen::Game => {
                     let p = &g.mat.slots[g.me].player;
                     log::debug!(
-                        "snapshot t={}ms me={} piece={:?} next={:?} level={} speed={} lines={} stack={} inv={:?} alive={}/{} paused={}",
+                        "snapshot t={}ms me={} view={} mode={:?} piece={:?} pair={:?} pending={} next={:?} level={} speed={} lines={} stack={} inv={:?} alive={}/{} paused={}",
                         g.mat.elapsed_ms,
                         g.me,
+                        g.view,
+                        p.mode,
                         p.piece,
+                        p.pair,
+                        p.pending,
                         p.next,
                         p.level,
                         p.speed_level,

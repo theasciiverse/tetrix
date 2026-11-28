@@ -1,5 +1,6 @@
 //! Game rules with no terminal or network dependencies.
 
+pub mod duo;
 pub mod field;
 pub mod piece;
 pub mod player;

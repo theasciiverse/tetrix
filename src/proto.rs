@@ -9,15 +9,25 @@
 //!
 //! Encoding is postcard (serde) inside u32-length-prefixed frames.
 
-use crate::engine::settings::Settings;
+use crate::engine::settings::{Mode, Settings};
 use serde::{Deserialize, Serialize};
 
 /// Bumped on any incompatible change; the host rejects mismatched joiners.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PieceWire {
     pub kind: u8,
+    pub rot: u8,
+    pub x: i8,
+    pub y: i8,
+}
+
+/// A falling pair in Bugfix or Gloop: its two colours, turn and place.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PairWire {
+    pub a: u8,
+    pub b: u8,
     pub rot: u8,
     pub x: i8,
     pub y: i8,
@@ -29,6 +39,7 @@ pub struct StateWire {
     /// HEIGHT * WIDTH cells, row-major, TetriNET cell encoding.
     pub field: Vec<u8>,
     pub piece: Option<PieceWire>,
+    pub pair: Option<PairWire>,
     pub level: u16,
     pub lines: u16,
     pub alive: bool,
@@ -48,7 +59,7 @@ pub enum Msg {
     Hello { name: String, version: u32 },
     Reject { reason: String },
     /// Who is in the room (host first), resent whenever it changes.
-    Lobby { players: Vec<LobbyEntry>, in_game: bool },
+    Lobby { players: Vec<LobbyEntry>, in_game: bool, mode: Mode },
     /// A round begins. Everyone builds the same match from the same seed,
     /// so every field gets the same piece sequence.
     Start { round: u32, seed: u64, settings: Settings, players: Vec<LobbyEntry>, you: u8 },
@@ -59,6 +70,8 @@ pub enum Msg {
     Special { from: u8, to: u8, special: u8 },
     Lines { from: u8, n: u8 },
     Lost { slot: u8 },
+    /// Bugfix: this player fixed every bug and wins the round.
+    Cleared { slot: u8 },
     /// `team` is the winning team, 0 when a lone player won.
     Over { winner: Option<u8>, team: u8, eliminated: Vec<u8> },
     /// Joiner: the team they want to be on (0 for none).
@@ -100,6 +113,7 @@ mod tests {
                 slot: 2,
                 field: vec![7; 264],
                 piece: Some(PieceWire { kind: 6, rot: 3, x: -1, y: -2 }),
+                pair: Some(PairWire { a: 1, b: 4, rot: 2, x: 3, y: -1 }),
                 level: 100,
                 lines: 9,
                 alive: true,

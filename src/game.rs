@@ -10,10 +10,11 @@
 use crate::bot::{Bot, BotSpecial};
 use crate::engine::field::{HEIGHT, WIDTH};
 use crate::engine::piece::PieceKind;
+use crate::engine::duo::Pair;
 use crate::engine::player::{Active, Event, Player};
-use crate::engine::settings::Settings;
+use crate::engine::settings::{Mode, Settings};
 use crate::engine::special::{self, Attack, Special};
-use crate::proto::{Msg, PieceWire, StateWire};
+use crate::proto::{Msg, PairWire, PieceWire, StateWire};
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 use std::collections::VecDeque;
 
@@ -35,7 +36,7 @@ pub struct Slot {
     pub player: Player,
     pub bot: Option<Bot>,
     pub owned: bool,
-    sent_piece: Option<Active>,
+    sent_piece: (Option<Active>, Option<Pair>),
 }
 
 pub struct SlotSpec {
@@ -99,7 +100,7 @@ impl Match {
                 player: Player::new(settings.clone(), piece_seed, rng.gen()),
                 bot: s.bot,
                 owned: s.owned,
-                sent_piece: None,
+                sent_piece: (None, None),
             })
             .collect();
         Match {
@@ -184,7 +185,7 @@ impl Match {
             self.sync_timer = PIECE_SYNC_MS;
             for i in 0..self.slots.len() {
                 let s = &self.slots[i];
-                if s.owned && s.player.alive && s.player.piece != s.sent_piece {
+                if s.owned && s.player.alive && (s.player.piece, s.player.pair) != s.sent_piece {
                     self.send_state(i);
                 }
             }
@@ -212,7 +213,7 @@ impl Match {
         }
         self.notices.push(Notice::SuddenDeath { first });
         for s in self.slots.iter_mut().filter(|s| s.owned && s.player.alive) {
-            s.player.receive(Attack::ClassicLines(1));
+            s.player.sudden_line();
         }
     }
 
@@ -227,6 +228,7 @@ impl Match {
             slot: i as u8,
             field: p.field.rows().iter().flatten().copied().collect(),
             piece: p.piece.map(|a| PieceWire { kind: a.kind.index() as u8, rot: a.rot as u8, x: a.x as i8, y: a.y as i8 }),
+            pair: p.pair.map(|q| PairWire { a: q.a, b: q.b, rot: q.rot, x: q.x as i8, y: q.y as i8 }),
             level: p.level as u16,
             lines: p.lines as u16,
             alive: p.alive,
@@ -234,7 +236,7 @@ impl Match {
     }
 
     fn send_state(&mut self, i: usize) {
-        self.slots[i].sent_piece = self.slots[i].player.piece;
+        self.slots[i].sent_piece = (self.slots[i].player.piece, self.slots[i].player.pair);
         let m = self.state_msg(i);
         self.outbox.push(m);
     }
@@ -286,7 +288,13 @@ impl Match {
 
     fn lines_landed(&mut self, from: usize, n: u8) {
         let name = self.slots[from].name.clone();
-        self.say(format!("{name} adds {n} line{} to all", if n == 1 { "" } else { "s" }));
+        let s = if n == 1 { "" } else { "s" };
+        let to = if self.slots[from].team != 0 { "the other side" } else { "all" };
+        self.say(match self.settings.mode {
+            Mode::Tetrix => format!("{name} adds {n} line{s} to {to}"),
+            Mode::Bugfix => format!("{name} sends {n} junk half{} to {to}", if n == 1 { "" } else { "ves" }),
+            Mode::Gloop => format!("{name} sends {n} gunk to {to}"),
+        });
         self.notices.push(Notice::Attack { from, to: None, attack: Attack::ClassicLines(n) });
         for j in 0..self.slots.len() {
             if !self.allies(from, j) && self.slots[j].owned {
@@ -325,6 +333,18 @@ impl Match {
                         self.outbox.push(Msg::Lost { slot: i as u8 });
                         self.player_out(i);
                     }
+                    Event::StageClear(stage) => {
+                        if self.slots.len() > 1 {
+                            self.outbox.push(Msg::Cleared { slot: i as u8 });
+                            self.cleared(i);
+                        } else {
+                            self.say(format!("Stage {stage} fixed!"));
+                        }
+                    }
+                    Event::Popped { chain, .. } if *chain >= 2 => {
+                        let name = self.slots[i].name.clone();
+                        self.say(format!("{name}: {chain} chain!"));
+                    }
                     _ => {}
                 }
                 self.notices.push(Notice::Player(i, e));
@@ -346,6 +366,7 @@ impl Match {
                 for (k, &c) in s.field.iter().enumerate() {
                     p.field.set(k % WIDTH, k / WIDTH, c);
                 }
+                p.pair = s.pair.as_ref().map(|w| Pair { a: w.a, b: w.b, rot: w.rot % 4, x: w.x as i32, y: w.y as i32 });
                 p.piece = s.piece.as_ref().and_then(|w| {
                     PieceKind::ALL.get(w.kind as usize).map(|&kind| Active {
                         kind,
@@ -377,6 +398,12 @@ impl Match {
                     self.lines_landed(f, *lines);
                 }
             }
+            Msg::Cleared { slot } => {
+                let i = *slot as usize;
+                if i < n && !self.slots[i].owned {
+                    self.cleared(i);
+                }
+            }
             Msg::Lost { slot } => {
                 let i = *slot as usize;
                 if i < n && !self.slots[i].owned {
@@ -402,6 +429,27 @@ impl Match {
             _ => {}
         }
         self.route_events();
+    }
+
+    /// Bugfix: a player fixed every bug, so their side wins (the host or
+    /// offline decides; everyone else hears it in `Over`).
+    fn cleared(&mut self, i: usize) {
+        if self.outcome.is_some() {
+            return;
+        }
+        let name = self.slots[i].name.clone();
+        self.say(format!("{name} fixed every bug!"));
+        if !self.authority {
+            return;
+        }
+        let team = self.slots[i].team;
+        self.say(format!("{} wins!", self.side_name(i)));
+        self.outbox.push(Msg::Over {
+            winner: Some(i as u8),
+            team,
+            eliminated: self.eliminated.iter().map(|&e| e as u8).collect(),
+        });
+        self.outcome = Some(Outcome { winner: Some(i), team, eliminated: self.eliminated.clone() });
     }
 
     /// A remote player disconnected mid-round (host only): they're out.
@@ -460,6 +508,7 @@ fn sides(teams: impl IntoIterator<Item = u8>) -> usize {
 mod tests {
     use super::*;
     use crate::bot::Skill;
+    use crate::engine::player::Event;
 
     fn bots(n: usize, seed: u64, owned: impl Fn(usize) -> bool) -> Vec<SlotSpec> {
         (0..n)
@@ -573,6 +622,70 @@ mod tests {
         assert_eq!(m.sudden_death_in(), Some(0));
         let alone = Match::new(s, vec![SlotSpec { name: "me".into(), team: 0, bot: None, owned: true }], 3, true);
         assert_eq!(alone.sudden_death_in(), None);
+    }
+
+    /// Bots play whole Bugfix and Gloop matches: a round always ends with
+    /// a winner, by fixing every bug or by being the last one standing,
+    /// and junk crosses between fields.
+    #[test]
+    fn pair_mode_matches_finish() {
+        for mode in [Mode::Bugfix, Mode::Gloop] {
+            for seed in 0..3u64 {
+                let mut st = Settings::default();
+                st.mode = mode;
+                let mut m = Match::new(st, bots(4, seed, |_| true), seed, true);
+                let (mut t, mut junk, mut best_chain, mut cleared) = (0, 0u32, 0u32, false);
+                while m.outcome.is_none() && t < 40 * 60 * 1000 {
+                    m.tick(16);
+                    for n in m.notices.drain(..) {
+                        match n {
+                            Notice::Attack { attack: Attack::ClassicLines(k), .. } => junk += k as u32,
+                            Notice::Player(_, Event::Popped { chain, .. }) => best_chain = best_chain.max(chain),
+                            Notice::Player(_, Event::StageClear(_)) => cleared = true,
+                            _ => {}
+                        }
+                    }
+                    m.outbox.clear();
+                    t += 16;
+                }
+                let o = m.outcome.as_ref().unwrap_or_else(|| panic!("{mode:?} seed {seed}: no winner"));
+                assert!(o.winner.is_some(), "{mode:?} seed {seed}");
+                eprintln!("{mode:?} seed {seed}: {} s, junk {junk}, best chain {best_chain}, cleared {cleared}", t / 1000);
+                assert!(junk > 0 || cleared, "{mode:?} seed {seed}: nobody sent anything");
+            }
+        }
+    }
+
+    /// A Gloop and a Bugfix match split across two machines stay cell for
+    /// cell in step, falling pairs included.
+    #[test]
+    fn pair_modes_stay_in_sync() {
+        for mode in [Mode::Bugfix, Mode::Gloop] {
+            let mut st = Settings::default();
+            st.mode = mode;
+            let owners = [0usize, 0, 1, 1];
+            let mut machines: Vec<Match> =
+                (0..2).map(|k| Match::new(st.clone(), bots(4, 9, |i| owners[i] == k), 9, k == 0)).collect();
+            let mut t = 0;
+            while machines.iter().any(|m| m.outcome.is_none()) && t < 40 * 60 * 1000 {
+                for m in machines.iter_mut() {
+                    m.tick(16);
+                    m.notices.clear();
+                }
+                for src in 0..2 {
+                    let out: Vec<Msg> = machines[src].outbox.drain(..).collect();
+                    for msg in out {
+                        machines[1 - src].apply_remote(&msg);
+                    }
+                }
+                t += 16;
+            }
+            let w: Vec<_> = machines.iter().map(|m| m.outcome.as_ref().expect("both see the end").winner).collect();
+            assert_eq!(w[0], w[1], "{mode:?}");
+            for i in 0..4 {
+                assert_eq!(machines[0].slots[i].player.field, machines[1].slots[i].player.field, "{mode:?} slot {i}");
+            }
+        }
     }
 
     /// Someone who starts watching mid-round gets every field from the

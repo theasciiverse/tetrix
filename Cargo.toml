@@ -1,9 +1,9 @@
 [package]
 name = "tetrix"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "GPL-2.0-or-later"
-description = "Asciiverse spiritual successor to TetriNET: multiplayer Tetris with special blocks, Rust + Ratatui"
+description = "Asciiverse spiritual successor to TetriNET: multiplayer falling blocks with special blocks, plus two pair modes, Rust + Ratatui"
 
 [[bin]]
 name = "tetrix"

@@ -7,9 +7,10 @@
 
 use crate::engine::field::{Row, WIDTH};
 use crate::engine::player::Event;
+use crate::engine::settings::Mode;
 use crate::engine::special::Attack;
 use crate::game::Notice;
-use crate::ui::cell_color;
+use crate::ui::{cell_color, color_of};
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -36,6 +37,7 @@ pub struct Fx {
     /// Per-slot flash when an opponent's field gets hit.
     pub mini_flash: [f32; 6],
     me: usize,
+    mode: Mode,
     combo: u32,
     /// A lock this frame with no line clear after it ends the combo chain.
     lock_pending: bool,
@@ -44,9 +46,10 @@ pub struct Fx {
 }
 
 impl Fx {
-    pub fn new(me: usize) -> Self {
+    pub fn new(me: usize, mode: Mode) -> Self {
         Fx {
             me,
+            mode,
             particles: Vec::new(),
             row_flash: Vec::new(),
             shake: 0.0,
@@ -78,6 +81,11 @@ impl Fx {
                 }
             }
             Notice::Player(i, Event::LinesCleared { rows, .. }) if *i == me => self.burst(rows),
+            Notice::Player(i, Event::Popped { cells, chain }) if *i == me => self.pop(cells, *chain),
+            Notice::Player(i, Event::StageClear(stage)) if *i == me => {
+                self.banner = Some((format!("STAGE {stage} FIXED"), Color::Rgb(0, 200, 90), 1.6));
+                self.screen_flash = 0.25;
+            }
             Notice::Player(i, Event::LevelUp(l)) if *i == me => {
                 if self.banner.is_none() {
                     self.banner = Some((format!("LEVEL {l}"), Color::Rgb(255, 176, 0), 0.9));
@@ -153,6 +161,34 @@ impl Fx {
             self.shake = 0.35;
         } else if self.combo >= 3 {
             self.banner = Some((format!("COMBO x{}", self.combo), Color::Cyan, 0.8));
+        }
+    }
+
+    /// Bugfix and Gloop: the cleared cells burst, bigger with each chain step.
+    fn pop(&mut self, cells: &[(i32, i32, u8)], chain: u32) {
+        self.lock_pending = false;
+        let per_cell = 3 + 2 * chain.min(6) as usize;
+        for &(x, y, c) in cells {
+            for _ in 0..per_cell {
+                let a: f32 = self.rng.gen_range(0.0..std::f32::consts::TAU);
+                let v: f32 = self.rng.gen_range(4.0..18.0 + 4.0 * chain as f32);
+                self.particles.push(Particle {
+                    x: x as f32 * 2.0 + 1.0,
+                    y: y as f32 + 0.5,
+                    vx: a.cos() * v,
+                    vy: a.sin() * v * 0.5 - 4.0,
+                    life: self.rng.gen_range(0.4..1.0 + 0.1 * chain as f32),
+                    color: color_of(self.mode, c),
+                });
+            }
+        }
+        if chain >= 2 {
+            let color = [Color::Cyan, Color::Rgb(255, 176, 0), Color::Magenta, Color::Rgb(255, 60, 60)][(chain as usize - 2) % 4];
+            self.banner = Some((format!("{chain} CHAIN!"), color, 0.9));
+            self.shake = self.shake.max(0.08 * chain as f32);
+            if chain >= 4 {
+                self.screen_flash = 0.25;
+            }
         }
     }
 
@@ -247,7 +283,7 @@ mod tests {
 
     #[test]
     fn tetrix_clear_sprays_braille_and_banner() {
-        let mut fx = Fx::new(0);
+        let mut fx = Fx::new(0, Mode::Tetrix);
         let rows: Vec<(usize, Row)> = (18..22).map(|y| (y, [3u8; WIDTH])).collect();
         fx.on_notice(&Notice::Player(0, Event::LinesCleared { rows, specials_gained: 0 }));
         assert!(fx.banner.as_ref().is_some_and(|b| b.0.contains("T E T R I X")));

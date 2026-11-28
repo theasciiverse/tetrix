@@ -74,20 +74,26 @@ Three modes in one binary:
 
 - **Tetrix** — the TetriNet multiplayer classic, the headline mode. Speed and spatial
   reasoning.
-- **Dr Mario** — falling pill capsules, colour matching to clear virus clusters. Same
-  engine, different piece logic and win condition. Puzzle solving under pressure.
-- **Puyo Puyo** — coloured blob pairs, chain reaction matching, famously deep competitive
-  combo system, Sega-published in the West. Chain planning and combo execution — the
-  deepest competitive mode of the three, and the juiciest: a four-chain combo with
-  Braille particle explosions cascading across the board is the gif that gets posted
-  everywhere.
+- **Bugfix** (built 0.9.0): the pill-and-virus genre, our own take. Two-colour
+  capsules fall onto an 8x16 board of bugs (drawn `}{`); four of a colour in a line clear,
+  loose halves fall and can clear again. Fix every bug to clear the stage; in a match the
+  first to do it wins. Two or more lines in one turn send 2 to 4 junk halves to the others.
+  Puzzle solving under pressure.
+- **Gloop** (built 0.9.0): the falling-blob-pairs chain genre, our own take. Pairs in four
+  colours on a 6x12 board; four touching pop, the blobs above fall, and every further pop
+  is a chain step. Chains bury everyone else in grey gunk (attack points: chain power plus
+  colour and group bonuses, 70 points a gunk), your own chains cancel gunk on its way to
+  you, and gunk only goes when blobs pop beside it. You lose when the third column's top
+  cell is filled. The deepest competitive mode of the three, and the juiciest: chain
+  bursts in Braille sparks.
+
+Never call these by the names of the commercial games they follow; Tetrix itself is never
+called Tetris.
 
 Same embedded server, same LAN autodiscovery, same multiplayer stack across all three.
 
-**Mixed mode:** Puyo Puyo vs Tetrix is a real competitive format that exists in the
-official games — worth building into Tetrix as mixed-mode matches where each player
-picks their own mode and attacks translate across the different game systems. Genuinely
-novel territory, not done elsewhere.
+**Mixed mode** (after 1.0): matches where each player picks their own mode (Tetrix,
+Bugfix or Gloop) and attacks translate across the different game systems.
 
 ## Game mechanics (TetriNet faithful, Tetrix mode)
 
@@ -143,7 +149,7 @@ Global server: hosted by Asciiverse, persistent leaderboards, matchmaking.
 - [ ] Global server architecture: dedicated Asciiverse server, or peer relay?
 - [ ] Leaderboards and persistent identity — ties into Asciiverse account system
 - [ ] Mobile companion app angle: watch a live Tetrix match on phone?
-- [ ] Mixed-mode attack translation — how does a Puyo Puyo chain attack affect a
+- [ ] Mixed-mode attack translation: how does a Gloop chain attack affect a
       Tetrix opponent's board mechanically? Needs its own design pass.
 
 ## Prior art (reviewed 2026-10-03)
@@ -171,8 +177,10 @@ already routes everything through equivalent calls, so the iroh layer slots in t
 
 ```
 src/engine/   pure rules, no terminal or network: piece.rs (TetriNET shape table),
-              field.rs (12x22, TetriNET cell encoding), special.rs (the nine specials),
-              player.rs (one player's game, tick(dt) + event outbox), settings.rs
+              field.rs (12x22 storage, smaller boards per mode), special.rs (the nine
+              specials), player.rs (one player's game, tick(dt) + event outbox),
+              duo.rs (Bugfix and Gloop: pairs, pops, settling, junk, stage boards),
+              settings.rs (Mode and the newgame settings)
 src/game.rs   Match: up to 6 slots, each owned (simulated here) or a mirror of a remote
               player; routes specials/classic lines, level averaging, winner; outbox of
               wire messages + apply_remote() for the other direction
@@ -238,9 +246,16 @@ bot attacks spare teammates; the winlist scores a team once under its team name.
 `--sudden-death S`) and spectating: once out, the big board follows a live player (arrows
 switch), and a joiner arriving mid-round gets `Msg::Watch` plus a snapshot of every field
 and watches until the next round.
+0.9.0 (2026-11-28) added the two pair modes, Bugfix and Gloop, on the same Player API
+(tick, shift, rotate, drop, events), so the match, network, teams, sudden death,
+spectating, bots and effects work in all three. The host picks the mode in the lobby (`m`),
+solo from the menu or `--mode`. Pairs travel in `StateWire.pair`; a Bugfix stage clear is
+`Msg::Cleared`. Boards resolve step by step (pop, then fall, then look again) so chains
+can be watched. Bugfix stages come from the shared seed, so every player gets the same
+bugs. 29 tests, including bot matches and a split-machine sync check in both new modes.
 Not built yet: WAN game browsing (only direct `--join <id>` across networks).
 
-Version 0.6.0 (2026-10-28). What comes next, release by release, is in `ROADMAP.md`.
+Version 0.9.0 (2026-11-28). What comes next, release by release, is in `ROADMAP.md`.
 
 Name confirmed: Tetrix. Conceived 2026-07-02, scout camp.
 Multiplayer infrastructure built here powers future Asciiverse titles.

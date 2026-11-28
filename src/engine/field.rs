@@ -1,8 +1,10 @@
-//! The 12x22 TetriNET playing field.
+//! The playing field: 12x22 in Tetrix, smaller in the other modes.
 //!
-//! Cell values follow the TetriNET wire encoding so the field can later be
-//! sent over the network unchanged: 0 empty, 1..=5 coloured blocks,
-//! 6..=14 special blocks (`a c n r s b g q o` in that order).
+//! Storage is always 12x22 (what goes over the network); a mode with a
+//! smaller board uses the top-left `w` x `h` of it. In Tetrix, cell values
+//! follow the TetriNET wire encoding: 0 empty, 1..=5 coloured blocks,
+//! 6..=14 special blocks (`a c n r s b g q o` in that order). The other
+//! modes have their own encodings (see `duo.rs`); 0 is empty in all.
 
 use super::piece::PieceKind;
 
@@ -16,15 +18,35 @@ pub type Row = [u8; WIDTH];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
     rows: [Row; HEIGHT],
+    w: usize,
+    h: usize,
 }
 
 impl Default for Field {
     fn default() -> Self {
-        Field { rows: [[EMPTY; WIDTH]; HEIGHT] }
+        Field::sized(WIDTH, HEIGHT)
     }
 }
 
 impl Field {
+    /// An empty board of `w` x `h` (at most 12x22).
+    pub fn sized(w: usize, h: usize) -> Self {
+        Field { rows: [[EMPTY; WIDTH]; HEIGHT], w: w.min(WIDTH), h: h.min(HEIGHT) }
+    }
+
+    pub fn width(&self) -> usize {
+        self.w
+    }
+
+    pub fn height(&self) -> usize {
+        self.h
+    }
+
+    /// Whether (x, y) is on the board.
+    pub fn inside(&self, x: i32, y: i32) -> bool {
+        x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h
+    }
+
     pub fn get(&self, x: usize, y: usize) -> u8 {
         self.rows[y][x]
     }
@@ -96,21 +118,21 @@ impl Field {
 
     /// Height of the stack: rows from the bottom up to the highest block.
     pub fn stack_height(&self) -> usize {
-        self.rows
+        self.rows[..self.h]
             .iter()
             .position(|r| r.iter().any(|&c| c != EMPTY))
-            .map_or(0, |top| HEIGHT - top)
+            .map_or(0, |top| self.h - top)
     }
 
     pub fn column_heights(&self) -> [usize; WIDTH] {
         let mut h = [0; WIDTH];
-        for (x, hx) in h.iter_mut().enumerate() {
-            *hx = (0..HEIGHT).find(|&y| self.rows[y][x] != EMPTY).map_or(0, |y| HEIGHT - y);
+        for (x, hx) in h.iter_mut().enumerate().take(self.w) {
+            *hx = (0..self.h).find(|&y| self.rows[y][x] != EMPTY).map_or(0, |y| self.h - y);
         }
         h
     }
 
     pub fn clear(&mut self) {
-        *self = Field::default();
+        *self = Field::sized(self.w, self.h);
     }
 }
