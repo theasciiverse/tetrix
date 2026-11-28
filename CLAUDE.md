@@ -231,8 +231,11 @@ up to six with automatic discovery and a lobby (bots can fill empty seats), full
 classic lines, level averaging, winlist across rounds, juice pass, layout that scales with the
 terminal. 14 tests, including six headless 6-bot matches and a 6-player match split across
 three simulated machines that must stay cell-for-cell in sync.
-Not built yet: partyline/chat, teams, Dr Mario / Puyo Puyo modes, sudden death, WAN game
-browsing (only direct `--join <id>` across networks).
+0.7.0 (2026-11-28) added the partyline (chat in the lobby and in the game, `t`) and teams
+(A to D; the host arranges them in the lobby, joiners pick their own with Tab, the menu's
+Teams setting covers solo play). A team wins when only its players stand; classic lines and
+bot attacks spare teammates; the winlist scores a team once under its team name.
+Not built yet: WAN game browsing (only direct `--join <id>` across networks).
 
 Version 0.6.0 (2026-10-28). What comes next, release by release, is in `ROADMAP.md`.
 

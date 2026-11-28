@@ -25,6 +25,11 @@ Two ways to play, from the menu:
 - **Host a game.** Anyone on the same network picks **Join a game** and sees it listed.
   No addresses to type, and no internet needed. Bots can fill empty seats.
 
+Play in **teams** too: in the lobby the host picks a player with the arrow keys and moves
+them with Tab, or `a` sorts everyone into pairs or two sides; joiners press Tab to pick
+their own team. A team wins when nobody else is standing, and your classic lines and
+attacks only go to the other side. Solo, the menu's Teams setting pairs you with the bots.
+
 Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 
 ## Keys
@@ -58,7 +63,7 @@ Classic rules are on: clearing 2, 3 or 4 lines at once adds 1, 2 or 4 junk lines
 
 ## Options
 
-`tetrix --help` lists them: `--solo`, `--host`, `--join [id]`, `--bots N`, `--skill N`,
+`tetrix --help` lists them: `--solo`, `--host`, `--join [id]`, `--bots N`, `--skill N`, `--teams T`,
 `--name`, `--level N`, `--classic-delay`, `--slide`, `--no-classic`, `--noshadow`, `--seed N`.
 
 Session log for bug reports: `RUST_LOG=debug tetrix 2>tetrix.log`

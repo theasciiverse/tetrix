@@ -18,7 +18,7 @@ is in.
 - [ ] Play on two physical machines on a real LAN, including a Wi-Fi network
   that blocks broadcast
 - [x] Partyline: chat in the lobby, and in the game (`t`)
-- [ ] Teams
+- [x] Teams: up to four, set in the lobby or from the menu for solo play
 
 ## 0.8.0: the end of a round
 

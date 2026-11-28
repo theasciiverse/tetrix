@@ -140,7 +140,7 @@ impl Bot {
         let opponents: Vec<(usize, usize)> = slots
             .iter()
             .enumerate()
-            .filter(|(j, s)| *j != me && s.player.alive)
+            .filter(|(j, s)| *j != me && s.player.alive && (s.team == 0 || s.team != slots[me].team))
             .map(|(j, s)| (j, s.player.field.stack_height()))
             .collect();
         let crowded = slots[me].player.inventory.len() > 4;

@@ -38,6 +38,8 @@ pub struct StateWire {
 pub struct LobbyEntry {
     pub name: String,
     pub bot: bool,
+    /// 0 plays alone; 1 to 4 are teams A to D.
+    pub team: u8,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -54,7 +56,10 @@ pub enum Msg {
     Special { from: u8, to: u8, special: u8 },
     Lines { from: u8, n: u8 },
     Lost { slot: u8 },
-    Over { winner: Option<u8>, eliminated: Vec<u8> },
+    /// `team` is the winning team, 0 when a lone player won.
+    Over { winner: Option<u8>, team: u8, eliminated: Vec<u8> },
+    /// Joiner: the team they want to be on (0 for none).
+    PickTeam { team: u8 },
     /// The host left the round-over screen for the lobby; follow it.
     ToLobby,
     /// Partyline: a line of chat. A joiner sends it to the host, which
@@ -85,7 +90,7 @@ mod tests {
                 round: 3,
                 seed: u64::MAX,
                 settings: Settings::default(),
-                players: vec![LobbyEntry { name: "a".into(), bot: true }],
+                players: vec![LobbyEntry { name: "a".into(), bot: true, team: 2 }],
                 you: 1,
             },
             Msg::State(StateWire {
@@ -96,7 +101,7 @@ mod tests {
                 lines: 9,
                 alive: true,
             }),
-            Msg::Over { winner: None, eliminated: vec![1, 0] },
+            Msg::Over { winner: None, team: 0, eliminated: vec![1, 0] },
             Msg::Chat { from: "a".into(), text: "gg".into() },
         ];
         for m in msgs {

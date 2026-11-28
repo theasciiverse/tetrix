@@ -17,7 +17,7 @@ mod ui;
 use bot::{Bot, Skill};
 use engine::settings::Settings;
 use fx::Fx;
-use game::{Match, Notice, SlotSpec, MAX_PLAYERS};
+use game::{Match, Notice, SlotSpec, MAX_PLAYERS, TEAMS};
 use net::{ClientId, Cmd, Evt, Net};
 use proto::{LobbyEntry, Msg};
 use ratatui::crossterm::event::{self, Event as TermEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -47,11 +47,40 @@ pub enum MenuItem {
     Name,
     Bots,
     Skill,
+    Teams,
     Quit,
 }
 
-pub const MENU: [MenuItem; 7] =
-    [MenuItem::Solo, MenuItem::Host, MenuItem::Join, MenuItem::Name, MenuItem::Bots, MenuItem::Skill, MenuItem::Quit];
+pub const MENU: [MenuItem; 8] = [
+    MenuItem::Solo,
+    MenuItem::Host,
+    MenuItem::Join,
+    MenuItem::Name,
+    MenuItem::Bots,
+    MenuItem::Skill,
+    MenuItem::Teams,
+    MenuItem::Quit,
+];
+
+/// Ways of putting everyone into teams; the lobby adds a fourth, "custom",
+/// once someone picks a team by hand.
+pub const ARRANGEMENTS: [&str; 3] = ["none", "pairs", "two sides"];
+pub const CUSTOM: u8 = 3;
+
+/// The team the `i`th of `n` players gets under an arrangement.
+fn arranged_team(arrangement: u8, i: usize, n: usize) -> u8 {
+    match arrangement {
+        1 => (i / 2) as u8 % TEAMS + 1,
+        2 => {
+            if i < n.div_ceil(2) {
+                1
+            } else {
+                2
+            }
+        }
+        _ => 0,
+    }
+}
 
 pub struct Game {
     pub mat: Match,
@@ -77,6 +106,14 @@ pub struct Session {
     pub clients: Vec<(ClientId, String)>,
     /// Host: which slot each joiner plays this round.
     pub slot_of: HashMap<ClientId, usize>,
+    /// Host: everyone's team (you, each joiner, each bot seat).
+    pub my_team: u8,
+    pub client_teams: HashMap<ClientId, u8>,
+    pub bot_teams: [u8; 5],
+    /// Host: how teams are arranged (`ARRANGEMENTS`, or `CUSTOM`).
+    pub arrangement: u8,
+    /// Host: the lobby row picked with the arrow keys.
+    pub sel: usize,
     pub connected: bool,
     ping: f32,
 }
@@ -88,6 +125,8 @@ pub struct App {
     pub name: String,
     pub bots: usize,
     pub skill: u8,
+    /// Team arrangement from the menu, for solo play and a new lobby.
+    pub teams: u8,
     pub shadow: bool,
     pub help: bool,
     pub browse: Option<lan::Listener>,
@@ -176,10 +215,13 @@ impl App {
     fn start_solo(&mut self) {
         self.round += 1;
         let seed = self.seed.unwrap_or_else(fresh_seed) ^ (self.round as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let mut players = vec![SlotSpec { name: self.name.clone(), bot: None, owned: true }];
+        let total = 1 + self.bots;
+        let mut players =
+            vec![SlotSpec { name: self.name.clone(), team: arranged_team(self.teams, 0, total), bot: None, owned: true }];
         for (i, n) in BOT_NAMES.iter().take(self.bots).enumerate() {
             players.push(SlotSpec {
                 name: n.to_string(),
+                team: arranged_team(self.teams, i + 1, total),
                 bot: Some(Bot::new(Skill::for_level(self.skill), seed ^ (i as u64 + 1))),
                 owned: true,
             });
@@ -208,6 +250,11 @@ impl App {
             players: Vec::new(),
             clients: Vec::new(),
             slot_of: HashMap::new(),
+            my_team: 0,
+            client_teams: HashMap::new(),
+            bot_teams: [0; 5],
+            arrangement: self.teams,
+            sel: 0,
             connected: true,
             ping: 0.0,
         });
@@ -232,9 +279,26 @@ impl App {
         if !s.host {
             return;
         }
-        let mut players = vec![LobbyEntry { name, bot: false }];
-        players.extend(s.clients.iter().map(|(_, n)| LobbyEntry { name: n.clone(), bot: false }));
-        players.extend(BOT_NAMES.iter().take(bots).map(|n| LobbyEntry { name: n.to_string(), bot: true }));
+        let n = 1 + s.clients.len() + bots;
+        if s.arrangement != CUSTOM {
+            s.my_team = arranged_team(s.arrangement, 0, n);
+            for (k, (c, _)) in s.clients.iter().enumerate() {
+                s.client_teams.insert(*c, arranged_team(s.arrangement, k + 1, n));
+            }
+            for k in 0..5 {
+                s.bot_teams[k] = arranged_team(s.arrangement, 1 + s.clients.len() + k, n);
+            }
+        }
+        let mut players = vec![LobbyEntry { name, bot: false, team: s.my_team }];
+        players.extend(s.clients.iter().map(|(c, n)| LobbyEntry {
+            name: n.clone(),
+            bot: false,
+            team: s.client_teams.get(c).copied().unwrap_or(0),
+        }));
+        players.extend(
+            BOT_NAMES.iter().take(bots).enumerate().map(|(k, n)| LobbyEntry { name: n.to_string(), bot: true, team: s.bot_teams[k] }),
+        );
+        s.sel = s.sel.min(players.len() - 1);
         s.players = players.clone();
         s.net.send(Cmd::Broadcast(Msg::Lobby { players, in_game }));
         s.net.send(Cmd::Beacon { players: (1 + s.clients.len()) as u8, in_game });
@@ -251,15 +315,16 @@ impl App {
         self.round += 1;
         let seed = fresh_seed();
         let entries = s.players.clone();
-        let mut specs = vec![SlotSpec { name: self.name.clone(), bot: None, owned: true }];
+        let team = |k: usize| entries.get(k).map_or(0, |e| e.team);
+        let mut specs = vec![SlotSpec { name: self.name.clone(), team: team(0), bot: None, owned: true }];
         s.slot_of.clear();
         for (k, (client, name)) in s.clients.iter().enumerate() {
             s.slot_of.insert(*client, k + 1);
-            specs.push(SlotSpec { name: name.clone(), bot: None, owned: false });
+            specs.push(SlotSpec { name: name.clone(), team: team(k + 1), bot: None, owned: false });
         }
         for (i, n) in BOT_NAMES.iter().take(bots).enumerate() {
             let bot = Bot::new(Skill::for_level(self.skill), seed ^ (i as u64 + 1));
-            specs.push(SlotSpec { name: n.to_string(), bot: Some(bot), owned: true });
+            specs.push(SlotSpec { name: n.to_string(), team: team(1 + s.clients.len() + i), bot: Some(bot), owned: true });
         }
         for (client, slot) in &s.slot_of {
             s.net.send(Cmd::SendTo(
@@ -337,6 +402,17 @@ impl App {
             self.heard(from, text);
             return;
         }
+        if let Msg::PickTeam { team } = msg {
+            let Some(s) = self.session.as_mut() else { return };
+            if !s.clients.iter().any(|(c, _)| *c == client) {
+                return;
+            }
+            log::info!("client {client} picks team {team}");
+            s.arrangement = CUSTOM;
+            s.client_teams.insert(client, team.min(TEAMS));
+            self.refresh_lobby();
+            return;
+        }
         let Some(s) = self.session.as_ref() else { return };
         let Some(&slot) = s.slot_of.get(&client) else { return };
         let claims = match &msg {
@@ -381,6 +457,11 @@ impl App {
             players: Vec::new(),
             clients: Vec::new(),
             slot_of: HashMap::new(),
+            my_team: 0,
+            client_teams: HashMap::new(),
+            bot_teams: [0; 5],
+            arrangement: 0,
+            sel: 0,
             connected: false,
             ping: 0.0,
         });
@@ -432,7 +513,7 @@ impl App {
                     let specs = players
                         .iter()
                         .enumerate()
-                        .map(|(i, p)| SlotSpec { name: p.name.clone(), bot: None, owned: i == me })
+                        .map(|(i, p)| SlotSpec { name: p.name.clone(), team: p.team, bot: None, owned: i == me })
                         .collect();
                     self.round = round;
                     log::info!("joined round {round} seed={seed} as slot {me}");
@@ -529,11 +610,15 @@ impl App {
                 MenuItem::Name => self.editing_name = true,
                 MenuItem::Bots => self.bots = (self.bots + 1) % 6,
                 MenuItem::Skill => self.skill = (self.skill + 1) % 4,
+                MenuItem::Teams => self.teams = (self.teams + 1) % ARRANGEMENTS.len() as u8,
                 MenuItem::Quit => self.quit = true,
             },
             _ if delta != 0 => match item {
                 MenuItem::Bots => self.bots = (self.bots as i32 + delta).clamp(0, 5) as usize,
                 MenuItem::Skill => self.skill = (self.skill as i32 + delta).clamp(0, 3) as u8,
+                MenuItem::Teams => {
+                    self.teams = (self.teams as i32 + delta).clamp(0, ARRANGEMENTS.len() as i32 - 1) as u8
+                }
                 _ => {}
             },
             _ => {}
@@ -571,8 +656,54 @@ impl App {
             }
             KeyCode::Char('s') if host => self.skill = (self.skill + 1) % 4,
             KeyCode::Char('t') => self.typing = Some(String::new()),
+            KeyCode::Up | KeyCode::Char('k') if host => {
+                if let Some(s) = self.session.as_mut() {
+                    s.sel = s.sel.saturating_sub(1);
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') if host => {
+                if let Some(s) = self.session.as_mut() {
+                    s.sel = (s.sel + 1).min(s.players.len().saturating_sub(1));
+                }
+            }
+            KeyCode::Tab if host => self.host_cycle_team(),
+            KeyCode::Tab => {
+                // A joiner picks their own team; the host has the final say.
+                let Some(s) = self.session.as_ref() else { return };
+                let mine = s.players.iter().skip(1).find(|p| !p.bot && p.name == self.name).map_or(0, |p| p.team);
+                let team = (mine + 1) % (TEAMS + 1);
+                log::info!("picking team {team}");
+                s.net.send(Cmd::Broadcast(Msg::PickTeam { team }));
+            }
+            KeyCode::Char('a') if host => {
+                if let Some(s) = self.session.as_mut() {
+                    s.arrangement = if s.arrangement == CUSTOM { 1 } else { (s.arrangement + 1) % ARRANGEMENTS.len() as u8 };
+                    log::info!("team arrangement {}", s.arrangement);
+                }
+                self.refresh_lobby();
+            }
             _ => {}
         }
+    }
+
+    /// Host: move the picked lobby row to the next team.
+    fn host_cycle_team(&mut self) {
+        let Some(s) = self.session.as_mut() else { return };
+        let row = s.sel;
+        let n_clients = s.clients.len();
+        let team = |t: u8| (t + 1) % (TEAMS + 1);
+        if row == 0 {
+            s.my_team = team(s.my_team);
+        } else if row <= n_clients {
+            let c = s.clients[row - 1].0;
+            let t = team(s.client_teams.get(&c).copied().unwrap_or(0));
+            s.client_teams.insert(c, t);
+        } else if let Some(t) = s.bot_teams.get_mut(row - 1 - n_clients) {
+            *t = team(*t);
+        }
+        s.arrangement = CUSTOM;
+        log::info!("lobby row {row} changes team");
+        self.refresh_lobby();
     }
 
     fn game_key(&mut self, k: KeyEvent) {
@@ -734,15 +865,22 @@ impl App {
         if g.mat.slots.len() < 2 {
             return;
         }
-        let mut awards: Vec<(usize, u32)> = Vec::new();
+        // 3 points to the winning side, 2 and 1 to the last two sides out;
+        // a team scores once, under its team name.
+        let mut awards: Vec<(String, u32)> = Vec::new();
         if let Some(w) = o.winner {
-            awards.push((w, 3));
+            awards.push((g.mat.side_name(w), 3));
         }
-        for (pts, &slot) in [2u32, 1].iter().zip(o.eliminated.iter().rev()) {
-            awards.push((slot, *pts));
+        let mut pts = [2u32, 1].into_iter();
+        for &slot in o.eliminated.iter().rev() {
+            let side = g.mat.side_name(slot);
+            if awards.iter().any(|(n, _)| *n == side) {
+                continue;
+            }
+            let Some(p) = pts.next() else { break };
+            awards.push((side, p));
         }
-        for (slot, pts) in awards {
-            let name = g.mat.slots[slot].name.clone();
+        for (name, pts) in awards {
             match self.winlist.iter_mut().find(|(n, _)| *n == name) {
                 Some(e) => e.1 += pts,
                 None => self.winlist.push((name, pts)),
@@ -765,6 +903,7 @@ With no options Tetrix opens its menu: play solo, host a LAN game, or join one.
   --join ID       join a host directly by its iroh id (works across networks)
   --bots N        computer opponents, 0-5 (default 3)
   --skill N       bot skill 0-3 (default 1)
+  --teams T       none, pairs or sides: teams for solo play and a new lobby
   --name NAME     your name (default $USER)
   --level N       starting level 1-100 (default 1)
   --classic-delay 600 ms pause before each new piece, like classic TetriNET
@@ -794,6 +933,7 @@ fn parse_args() -> (App, Launch) {
         name: std::env::var("USER").unwrap_or_else(|_| "player".into()),
         bots: 3,
         skill: 1,
+        teams: 0,
         shadow: true,
         help: false,
         browse: None,
@@ -826,6 +966,17 @@ fn parse_args() -> (App, Launch) {
             "--level" => app.settings.initial_level = num("--level").clamp(1, 100) as u32,
             "--seed" => app.seed = Some(num("--seed")),
             "--name" => app.name = args.next().unwrap_or_else(|| usage()),
+            "--teams" => {
+                app.teams = match args.next().as_deref() {
+                    Some("none") => 0,
+                    Some("pairs") => 1,
+                    Some("sides") => 2,
+                    _ => {
+                        eprintln!("--teams takes none, pairs or sides");
+                        usage()
+                    }
+                }
+            }
             "--classic-delay" => app.settings.spawn_delay_ms = 600,
             "--slide" => app.settings.slide = true,
             "--no-classic" => app.settings.classic = false,

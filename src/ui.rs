@@ -10,7 +10,8 @@ use crate::engine::field::{Field, EMPTY, HEIGHT, SPECIAL_BASE, WIDTH};
 use crate::engine::piece::PieceKind;
 use crate::engine::player::Player;
 use crate::engine::special::Special;
-use crate::{App, Game, MenuItem, Screen, MENU, SKILL_NAMES};
+use crate::game::team_letter;
+use crate::{App, Game, MenuItem, Screen, ARRANGEMENTS, CUSTOM, MENU, SKILL_NAMES};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -29,6 +30,24 @@ const RED: Color = Color::Rgb(255, 90, 90);
 const CHAT: Color = Color::Rgb(120, 200, 255);
 
 const HUD_W: u16 = 26;
+
+/// Team A to D.
+fn team_color(team: u8) -> Color {
+    match team {
+        1 => Color::Rgb(80, 220, 230),
+        2 => Color::Rgb(240, 110, 200),
+        3 => Color::Rgb(255, 150, 60),
+        _ => Color::Rgb(230, 230, 230),
+    }
+}
+
+fn team_span(team: u8) -> Span<'static> {
+    if team == 0 {
+        Span::raw("")
+    } else {
+        Span::styled(format!("team {} ", team_letter(team)), Style::new().fg(team_color(team)).add_modifier(Modifier::BOLD))
+    }
+}
 
 pub fn cell_color(c: u8) -> Color {
     match c {
@@ -105,7 +124,7 @@ fn logo_lines() -> Vec<Line<'static>> {
 }
 
 fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
-    let r = centered(area, 52, 22);
+    let r = centered(area, 52, 23);
     let mut lines = logo_lines();
     lines.push(Line::from(""));
     lines.push(Line::from(Span::styled("TetriNET for the terminal. Up to six players.", Style::new().fg(DIM))));
@@ -132,10 +151,11 @@ fn draw_menu(f: &mut Frame, app: &App, area: Rect) {
             MenuItem::Name => adjust("Name", app.name.clone()),
             MenuItem::Bots => adjust("Bots", app.bots.to_string()),
             MenuItem::Skill => adjust("Bot skill", SKILL_NAMES[app.skill as usize].to_string()),
+            MenuItem::Teams => adjust("Teams", ARRANGEMENTS[app.teams as usize].to_string()),
             MenuItem::Quit => Line::from(Span::styled(format!("{marker}Quit"), style)),
         };
         lines.push(line);
-        if matches!(item, MenuItem::Join | MenuItem::Skill) {
+        if matches!(item, MenuItem::Join | MenuItem::Teams) {
             lines.push(Line::from(""));
         }
     }
@@ -222,11 +242,16 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
     // is matched by name (good enough for a lobby label).
     let mut you_marked = false;
     for slot in 0..6 {
-        let mut spans = vec![Span::styled(format!("  {}  ", slot + 1), Style::new().fg(DIM))];
+        let picked = s.host && slot == s.sel && slot < s.players.len();
+        let mut spans = vec![Span::styled(
+            format!("{} {}  ", if picked { "▶" } else { " " }, slot + 1),
+            Style::new().fg(if picked { AMBER } else { DIM }),
+        )];
         match s.players.get(slot) {
             Some(p) => {
                 spans.push(Span::styled("██ ", Style::new().fg(cell_color((slot % 5) as u8 + 1))));
                 spans.push(Span::styled(format!("{:<12}", p.name), Style::new().fg(TEXT).add_modifier(Modifier::BOLD)));
+                spans.push(team_span(p.team));
                 let mut tags = Vec::new();
                 if slot == 0 {
                     tags.push("host");
@@ -263,6 +288,16 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
             key("Esc"),
             txt(" close".into()),
         ]));
+        let arrangement = if s.arrangement == CUSTOM { "custom" } else { ARRANGEMENTS[s.arrangement as usize] };
+        lines.push(Line::from(vec![
+            txt("  ".into()),
+            key("↑↓"),
+            txt(" pick a player   ".into()),
+            key("Tab"),
+            txt(" their team   ".into()),
+            key("a"),
+            txt(format!(" teams ({arrangement})")),
+        ]));
         lines.push(Line::from(""));
         lines.push(Line::from(txt("  Same network: they pick \"Join a game\" and see this game listed.".into())));
         if let Some(id) = &s.endpoint {
@@ -272,6 +307,8 @@ fn draw_lobby(f: &mut Frame, app: &App, area: Rect) {
     } else {
         lines.push(Line::from(vec![
             txt("  The host starts the round.   ".into()),
+            key("Tab"),
+            txt(" your team   ".into()),
             key("t"),
             txt(" talk   ".into()),
             key("Esc"),
@@ -584,9 +621,15 @@ fn draw_opponent(f: &mut Frame, g: &Game, i: usize, r: Rect, full: bool) {
         DIM
     };
     let label = if p.alive { format!(" {} {} ", i + 1, slot.name) } else { format!(" {} out ", i + 1) };
+    let mut title = vec![Span::styled(label, Style::new().fg(if p.alive { AMBER } else { DIM }))];
+    if slot.team != 0 {
+        let ally = g.mat.allies(i, g.me);
+        let style = Style::new().fg(team_color(slot.team)).add_modifier(Modifier::BOLD);
+        title.push(Span::styled(format!("{}{} ", team_letter(slot.team), if ally { "+" } else { "" }), style));
+    }
     let block = Block::bordered()
         .border_style(Style::new().fg(border))
-        .title(Span::styled(label, Style::new().fg(if p.alive { AMBER } else { DIM })))
+        .title(Line::from(title))
         .title_bottom(Line::from(Span::styled(format!(" L{} ", p.level), Style::new().fg(DIM))).right_aligned());
     let inner = block.inner(r);
     f.render_widget(block, r);
@@ -652,6 +695,10 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     lines.push(stat("level", format!("{} (speed {})", p.level, p.speed_level)));
     lines.push(stat("lines", p.lines.to_string()));
     lines.push(stat("alive", format!("{}/{}", g.mat.alive().count(), g.mat.slots.len())));
+    let team = g.mat.slots[g.me].team;
+    if team != 0 {
+        lines.push(Line::from(vec![Span::styled(format!("{:<7}", "team"), Style::new().fg(DIM)), team_span(team)]));
+    }
     lines.push(Line::from(""));
     match p.inventory.front() {
         Some(s) => {
@@ -736,6 +783,8 @@ fn draw_game_over(f: &mut Frame, app: &App, g: &Game, area: Rect) {
     let o = g.mat.outcome.as_ref().unwrap();
     let mut lines = Vec::new();
     let headline = match o.winner {
+        Some(_) if o.team != 0 && o.team == g.mat.slots[g.me].team => format!("Team {} wins! (yours)", team_letter(o.team)),
+        Some(_) if o.team != 0 => format!("Team {} wins", team_letter(o.team)),
         Some(w) if w == g.me => "You win!".to_string(),
         Some(w) => format!("{} wins", g.mat.slots[w].name),
         None => format!("Game over: {} lines", g.mat.slots[g.me].player.lines),

@@ -21,8 +21,17 @@ pub const MAX_PLAYERS: usize = 6;
 /// How often an owned player's falling piece is re-sent while it moves.
 const PIECE_SYNC_MS: i64 = 100;
 
+/// Teams are numbered 1 to 4 and shown as letters; 0 is no team.
+pub const TEAMS: u8 = 4;
+
+pub fn team_letter(team: u8) -> char {
+    (b'A' + team.saturating_sub(1)) as char
+}
+
 pub struct Slot {
     pub name: String,
+    /// 0 plays alone, 1 to 4 are teams A to D.
+    pub team: u8,
     pub player: Player,
     pub bot: Option<Bot>,
     pub owned: bool,
@@ -31,6 +40,7 @@ pub struct Slot {
 
 pub struct SlotSpec {
     pub name: String,
+    pub team: u8,
     pub bot: Option<Bot>,
     pub owned: bool,
 }
@@ -44,6 +54,8 @@ pub enum Notice {
 
 pub struct Outcome {
     pub winner: Option<usize>,
+    /// The winning team, 0 when a lone player won (or nobody did).
+    pub team: u8,
     /// Slots in the order they were eliminated.
     pub eliminated: Vec<usize>,
 }
@@ -67,11 +79,18 @@ impl Match {
     pub fn new(settings: Settings, players: Vec<SlotSpec>, seed: u64, authority: bool) -> Self {
         let mut rng = SmallRng::seed_from_u64(seed);
         let piece_seed = rng.gen();
+        let mut players: Vec<SlotSpec> = players.into_iter().take(MAX_PLAYERS).collect();
+        // Teams only count when they leave at least two sides to play.
+        if sides(players.iter().map(|p| p.team)) < 2 {
+            for p in &mut players {
+                p.team = 0;
+            }
+        }
         let slots = players
             .into_iter()
-            .take(MAX_PLAYERS)
             .map(|s| Slot {
                 name: s.name,
+                team: s.team.min(TEAMS),
                 player: Player::new(settings.clone(), piece_seed, rng.gen()),
                 bot: s.bot,
                 owned: s.owned,
@@ -97,6 +116,19 @@ impl Match {
         self.log.push_back(msg);
         while self.log.len() > 50 {
             self.log.pop_front();
+        }
+    }
+
+    /// Whether two slots are on the same side (the same slot, or one team).
+    pub fn allies(&self, a: usize, b: usize) -> bool {
+        a == b || (self.slots[a].team != 0 && self.slots[a].team == self.slots[b].team)
+    }
+
+    /// What the winlist calls this slot's side: the team, or the player.
+    pub fn side_name(&self, i: usize) -> String {
+        match self.slots[i].team {
+            0 => self.slots[i].name.clone(),
+            t => format!("Team {}", team_letter(t)),
         }
     }
 
@@ -214,9 +246,9 @@ impl Match {
         let name = self.slots[from].name.clone();
         self.say(format!("{name} adds {n} line{} to all", if n == 1 { "" } else { "s" }));
         self.notices.push(Notice::Attack { from, to: None, attack: Attack::ClassicLines(n) });
-        for (j, s) in self.slots.iter_mut().enumerate() {
-            if j != from && s.owned {
-                s.player.receive(Attack::ClassicLines(n));
+        for j in 0..self.slots.len() {
+            if !self.allies(from, j) && self.slots[j].owned {
+                self.slots[j].player.receive(Attack::ClassicLines(n));
             }
         }
     }
@@ -282,7 +314,13 @@ impl Match {
                 });
                 p.level = s.level as u32;
                 p.lines = s.lines as u32;
+                let died = p.alive && !s.alive;
                 p.alive = s.alive;
+                // The final State can arrive before its Lost: count the
+                // player out here so the elimination order stays right.
+                if died {
+                    self.player_out(i);
+                }
             }
             Msg::Special { from, to, special } => {
                 let (f, t) = (*from as usize, *to as usize);
@@ -305,15 +343,18 @@ impl Match {
                     self.player_out(i);
                 }
             }
-            Msg::Over { winner, eliminated } => {
+            Msg::Over { winner, team, eliminated } => {
                 if !self.authority {
                     let winner = winner.map(|w| w as usize).filter(|&w| w < n);
                     if let Some(w) = winner {
-                        let name = self.slots[w].name.clone();
+                        let name = if *team != 0 { self.side_name(w) } else { self.slots[w].name.clone() };
                         self.say(format!("{name} wins!"));
                     }
-                    self.outcome =
-                        Some(Outcome { winner, eliminated: eliminated.iter().map(|&e| e as usize).collect() });
+                    self.outcome = Some(Outcome {
+                        winner,
+                        team: *team,
+                        eliminated: eliminated.iter().map(|&e| e as usize).collect(),
+                    });
                 }
             }
             _ => {}
@@ -338,19 +379,39 @@ impl Match {
         }
         let alive: Vec<usize> = self.alive().collect();
         let multi = self.slots.len() > 1;
-        if (multi && alive.len() <= 1) || alive.is_empty() {
+        // Over when one side is left: a lone player, or a team with any
+        // number of its players still standing.
+        let left = sides(alive.iter().map(|&i| self.slots[i].team));
+        if (multi && left <= 1) || alive.is_empty() {
             let winner = if multi { alive.first().copied() } else { None };
+            let team = winner.map_or(0, |w| self.slots[w].team);
             if let Some(w) = winner {
-                let name = self.slots[w].name.clone();
+                let name = self.side_name(w);
                 self.say(format!("{name} wins!"));
             }
             self.outbox.push(Msg::Over {
                 winner: winner.map(|w| w as u8),
+                team,
                 eliminated: self.eliminated.iter().map(|&e| e as u8).collect(),
             });
-            self.outcome = Some(Outcome { winner, eliminated: self.eliminated.clone() });
+            self.outcome = Some(Outcome { winner, team, eliminated: self.eliminated.clone() });
         }
     }
+}
+
+/// How many sides these teams make: every 0 is a side of its own, and each
+/// team number is one side.
+fn sides(teams: impl IntoIterator<Item = u8>) -> usize {
+    let mut seen = Vec::new();
+    let mut alone = 0;
+    for t in teams {
+        if t == 0 {
+            alone += 1;
+        } else if !seen.contains(&t) {
+            seen.push(t);
+        }
+    }
+    alone + seen.len()
 }
 
 #[cfg(test)]
@@ -362,6 +423,7 @@ mod tests {
         (0..n)
             .map(|i| SlotSpec {
                 name: format!("b{i}"),
+                team: 0,
                 bot: owned(i).then(|| Bot::new(Skill::for_level((i % 4) as u8), seed * 10 + i as u64)),
                 owned: owned(i),
             })
@@ -398,6 +460,62 @@ mod tests {
             assert_eq!(o.eliminated.len(), 5);
             assert!(used.len() >= 5, "seed {seed}: only {used:?} were used");
         }
+    }
+
+    /// Three teams of two: the round ends when only one team has anyone
+    /// standing, classic lines never hit a teammate, and the outcome names
+    /// the team.
+    #[test]
+    fn team_matches_finish() {
+        for seed in 0..4u64 {
+            let mut specs = bots(6, seed, |_| true);
+            for (i, s) in specs.iter_mut().enumerate() {
+                s.team = i as u8 / 2 + 1;
+            }
+            let mut m = Match::new(chaotic(), specs, seed, true);
+            let mut t = 0;
+            while m.outcome.is_none() && t < 30 * 60 * 1000 {
+                m.tick(16);
+                for n in m.notices.drain(..) {
+                    if let Notice::Attack { from, to: None, .. } = n {
+                        assert!(from < 6);
+                    }
+                }
+                m.outbox.clear();
+                t += 16;
+            }
+            let o = m.outcome.as_ref().unwrap_or_else(|| panic!("seed {seed}: no winner"));
+            let w = o.winner.expect("a winner");
+            assert_eq!(o.team, m.slots[w].team);
+            assert_ne!(o.team, 0);
+            for i in m.alive() {
+                assert_eq!(m.slots[i].team, o.team, "seed {seed}: someone else is still standing");
+            }
+        }
+    }
+
+    /// Classic lines from a team player land on the other side only.
+    #[test]
+    fn classic_lines_spare_teammates() {
+        let mut specs = bots(3, 1, |_| true);
+        specs[0].team = 1;
+        specs[1].team = 1;
+        specs[2].team = 2;
+        let mut m = Match::new(Settings::default(), specs, 1, true);
+        m.lines_landed(0, 2);
+        assert_eq!(m.slots[1].player.field.stack_height(), 0);
+        assert_eq!(m.slots[2].player.field.stack_height(), 2);
+    }
+
+        /// Everyone on one team is no teams at all.
+    #[test]
+    fn one_team_is_no_teams() {
+        let mut specs = bots(3, 1, |_| true);
+        for s in &mut specs {
+            s.team = 2;
+        }
+        let m = Match::new(Settings::default(), specs, 1, true);
+        assert!(m.slots.iter().all(|s| s.team == 0));
     }
 
     /// The same match split across three "machines" (a host owning slots
