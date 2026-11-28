@@ -216,18 +216,27 @@ impl Match {
         }
     }
 
-    fn send_state(&mut self, i: usize) {
-        let s = &mut self.slots[i];
-        s.sent_piece = s.player.piece;
-        let p = &s.player;
-        self.outbox.push(Msg::State(StateWire {
+    /// Every field as it stands, for someone who starts watching mid-round.
+    pub fn snapshot(&self) -> Vec<Msg> {
+        (0..self.slots.len()).map(|i| self.state_msg(i)).collect()
+    }
+
+    fn state_msg(&self, i: usize) -> Msg {
+        let p = &self.slots[i].player;
+        Msg::State(StateWire {
             slot: i as u8,
             field: p.field.rows().iter().flatten().copied().collect(),
             piece: p.piece.map(|a| PieceWire { kind: a.kind.index() as u8, rot: a.rot as u8, x: a.x as i8, y: a.y as i8 }),
             level: p.level as u16,
             lines: p.lines as u16,
             alive: p.alive,
-        }));
+        })
+    }
+
+    fn send_state(&mut self, i: usize) {
+        self.slots[i].sent_piece = self.slots[i].player.piece;
+        let m = self.state_msg(i);
+        self.outbox.push(m);
     }
 
     /// Fire the front special of `from`'s inventory at `to`.
@@ -564,6 +573,40 @@ mod tests {
         assert_eq!(m.sudden_death_in(), Some(0));
         let alone = Match::new(s, vec![SlotSpec { name: "me".into(), team: 0, bot: None, owned: true }], 3, true);
         assert_eq!(alone.sudden_death_in(), None);
+    }
+
+    /// Someone who starts watching mid-round gets every field from the
+    /// snapshot, then stays in step with the host's traffic to the end.
+    #[test]
+    fn late_watcher_stays_in_step() {
+        let mut host = Match::new(chaotic(), bots(4, 5, |_| true), 5, true);
+        for _ in 0..(20_000 / 16) {
+            host.tick(16);
+            host.notices.clear();
+            host.outbox.clear();
+        }
+        let specs = (0..4).map(|i| SlotSpec { name: format!("b{i}"), team: 0, bot: None, owned: false }).collect();
+        let mut watcher = Match::new(Settings::default(), specs, 0, false);
+        for m in host.snapshot() {
+            watcher.apply_remote(&m);
+        }
+        for i in 0..4 {
+            assert_eq!(watcher.slots[i].player.field, host.slots[i].player.field, "slot {i} after the snapshot");
+        }
+        let mut t = 0;
+        while host.outcome.is_none() && t < 30 * 60 * 1000 {
+            host.tick(16);
+            host.notices.clear();
+            for m in host.outbox.drain(..) {
+                watcher.apply_remote(&m);
+            }
+            watcher.notices.clear();
+            t += 16;
+        }
+        assert_eq!(watcher.outcome.as_ref().map(|o| o.winner), host.outcome.as_ref().map(|o| o.winner));
+        for i in 0..4 {
+            assert_eq!(watcher.slots[i].player.field, host.slots[i].player.field, "slot {i} at the end");
+        }
     }
 
     /// Everyone on one team is no teams at all.

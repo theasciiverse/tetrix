@@ -23,7 +23,7 @@ is in.
 ## 0.8.0: the end of a round
 
 - [x] Sudden death: after 600 s, a line every 10 s (as jetrix does)
-- [ ] Spectating for eliminated players
+- [x] Spectating for eliminated players, and for joiners arriving mid-round
 
 ## 0.9.0: the other two modes
 

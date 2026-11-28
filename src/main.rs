@@ -92,6 +92,55 @@ pub struct Game {
     /// Joiners can't skip ahead or pause; only the host or a solo player can.
     pub networked: bool,
     pub is_host: bool,
+    /// The slot drawn big: you while you play, then whoever you watch.
+    pub view: usize,
+    /// Joined mid-round: you have no field, you only watch.
+    pub spectator: bool,
+}
+
+impl Game {
+    /// Out of the round (or never in it): the arrow keys pick who to watch.
+    pub fn watching(&self) -> bool {
+        self.spectator || !self.mat.slots[self.me].player.alive
+    }
+
+    /// Watch the next (or previous) player still standing.
+    fn cycle_view(&mut self, dir: i32) {
+        let n = self.mat.slots.len() as i32;
+        for k in 1..n {
+            let i = (self.view as i32 + dir * k).rem_euclid(n) as usize;
+            if self.mat.slots[i].player.alive && (self.spectator || i != self.me) {
+                self.set_view(i);
+                return;
+            }
+        }
+    }
+
+    fn set_view(&mut self, i: usize) {
+        if i != self.view {
+            log::info!("watching slot {i} ({})", self.mat.slots[i].name);
+            self.view = i;
+            self.fx.follow(i);
+        }
+    }
+
+    /// Once you're out, keep the big board on someone still playing:
+    /// a teammate first, else whoever is doing best.
+    fn keep_view(&mut self) {
+        if !self.watching() || self.mat.outcome.is_some() {
+            return;
+        }
+        let v = &self.mat.slots[self.view].player;
+        if v.alive && (self.spectator || self.view != self.me) {
+            return;
+        }
+        let best = (0..self.mat.slots.len())
+            .filter(|&i| self.mat.slots[i].player.alive && (self.spectator || i != self.me))
+            .min_by_key(|&i| (!self.mat.allies(i, self.me), self.mat.slots[i].player.field.stack_height()));
+        if let Some(i) = best {
+            self.set_view(i);
+        }
+    }
 }
 
 pub struct Session {
@@ -106,6 +155,8 @@ pub struct Session {
     pub clients: Vec<(ClientId, String)>,
     /// Host: which slot each joiner plays this round.
     pub slot_of: HashMap<ClientId, usize>,
+    /// Host: who plays the round running now, for anyone who joins to watch it.
+    pub round_players: Vec<LobbyEntry>,
     /// Host: everyone's team (you, each joiner, each bot seat).
     pub my_team: u8,
     pub client_teams: HashMap<ClientId, u8>,
@@ -232,7 +283,17 @@ impl App {
 
     fn begin_game(&mut self, mut mat: Match, me: usize, networked: bool, is_host: bool) {
         mat.log.push_back("Get ready...".into());
-        self.game = Some(Game { mat, fx: Fx::new(me), me, paused: false, round: self.round, networked, is_host });
+        self.game = Some(Game {
+            mat,
+            fx: Fx::new(me),
+            me,
+            paused: false,
+            round: self.round,
+            networked,
+            is_host,
+            view: me,
+            spectator: false,
+        });
         self.scored = false;
         self.screen = Screen::Game;
     }
@@ -250,6 +311,7 @@ impl App {
             players: Vec::new(),
             clients: Vec::new(),
             slot_of: HashMap::new(),
+            round_players: Vec::new(),
             my_team: 0,
             client_teams: HashMap::new(),
             bot_teams: [0; 5],
@@ -315,6 +377,7 @@ impl App {
         self.round += 1;
         let seed = fresh_seed();
         let entries = s.players.clone();
+        s.round_players = entries.clone();
         let team = |k: usize| entries.get(k).map_or(0, |e| e.team);
         let mut specs = vec![SlotSpec { name: self.name.clone(), team: team(0), bot: None, owned: true }];
         s.slot_of.clear();
@@ -366,6 +429,18 @@ impl App {
                 }
                 s.clients.push((client, name.clone()));
                 let waiting = self.game.as_ref().is_some_and(|g| g.mat.outcome.is_none());
+                if let (true, Some(g)) = (waiting, self.game.as_ref()) {
+                    // Let them watch the round that's on: the players, then
+                    // every field as it stands; the usual traffic follows.
+                    s.net.send(Cmd::SendTo(
+                        client,
+                        Msg::Watch { round: self.round, settings: self.settings.clone(), players: s.round_players.clone() },
+                    ));
+                    for m in g.mat.snapshot() {
+                        s.net.send(Cmd::SendTo(client, m));
+                    }
+                    log::info!("{name} watches round {}", self.round);
+                }
                 self.toast(if waiting { format!("{name} joined, plays next round") } else { format!("{name} joined") });
                 self.notice(format!("{name} joined"));
                 self.refresh_lobby();
@@ -457,6 +532,7 @@ impl App {
             players: Vec::new(),
             clients: Vec::new(),
             slot_of: HashMap::new(),
+            round_players: Vec::new(),
             my_team: 0,
             client_teams: HashMap::new(),
             bot_teams: [0; 5],
@@ -506,6 +582,18 @@ impl App {
                     if self.game.as_ref().is_some_and(|g| g.mat.outcome.is_some()) {
                         self.game = None;
                         self.screen = Screen::Lobby;
+                    }
+                }
+                Msg::Watch { round, settings, players } => {
+                    let specs =
+                        players.iter().map(|p| SlotSpec { name: p.name.clone(), team: p.team, bot: None, owned: false }).collect();
+                    self.round = round;
+                    log::info!("watching round {round}, {} players", players.len());
+                    self.begin_game(Match::new(settings, specs, 0, false), 0, true, false);
+                    if let Some(g) = self.game.as_mut() {
+                        g.spectator = true;
+                        g.mat.log.clear();
+                        g.mat.log.push_back("Watching this round. You play the next.".into());
                     }
                 }
                 Msg::Start { round, seed, settings, players, you } => {
@@ -711,7 +799,7 @@ impl App {
         if matches!(k.code, KeyCode::Char('q') | KeyCode::Esc) {
             // In a network game, q after you're out (or after the round)
             // goes back to the lobby; q mid-round leaves the session.
-            if g.networked && (g.mat.outcome.is_some() || !g.mat.slots[g.me].player.alive) {
+            if g.networked && (g.mat.outcome.is_some() || g.watching()) {
                 self.game = None;
                 self.screen = Screen::Lobby;
             } else {
@@ -744,10 +832,13 @@ impl App {
             return;
         }
         let me_idx = g.me;
-        if !g.mat.slots[me_idx].player.alive {
-            // Knocked out while bots play on: Enter forfeits the rest of a solo round.
-            if k.code == KeyCode::Enter && !g.networked {
-                self.start_solo();
+        if g.watching() {
+            match k.code {
+                KeyCode::Left | KeyCode::Char('h') => g.cycle_view(-1),
+                KeyCode::Right | KeyCode::Char('l') | KeyCode::Tab => g.cycle_view(1),
+                // Knocked out while bots play on: Enter forfeits the rest of a solo round.
+                KeyCode::Enter if !g.networked => self.start_solo(),
+                _ => {}
             }
             return;
         }
@@ -834,6 +925,7 @@ impl App {
                 }
                 g.fx.on_notice(&n);
             }
+            g.keep_view();
             g.fx.update(secs);
             let out: Vec<Msg> = g.mat.outbox.drain(..).collect();
             if let Some(s) = &self.session {

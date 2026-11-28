@@ -30,6 +30,10 @@ them with Tab, or `a` sorts everyone into pairs or two sides; joiners press Tab 
 their own team. A team wins when nobody else is standing, and your classic lines and
 attacks only go to the other side. Solo, the menu's Teams setting pairs you with the bots.
 
+Knocked out? You keep watching: the big board follows a teammate or whoever is doing
+best, and Left / Right switch to anyone still standing. Join a game in the middle of a
+round and you watch it too, then play the next one.
+
 Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 
 ## Keys
@@ -43,6 +47,7 @@ Needs a terminal of at least 92x28; bigger terminals get bigger boards.
 | d | discard the front special |
 | s | toggle the landing shadow |
 | t | talk to the others (network games; also in the lobby) |
+| Left / Right | once you're out: who to watch |
 | ? | keys and what every special does |
 
 ## Specials

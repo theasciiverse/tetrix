@@ -460,10 +460,10 @@ fn draw_game(f: &mut Frame, app: &App, g: &Game, area: Rect) {
 
     let main = Rect::new((x0 as i32 + g.fx.shake_offset()).max(0) as u16, y0 + 1, lay.main_w(), lay.main_h());
     draw_main(f, app, g, main, lay.s);
-    draw_inventory(f, &g.mat.slots[g.me].player, Rect::new(x0, y0 + 1 + lay.main_h(), lay.main_w(), 3));
+    draw_inventory(f, &g.mat.slots[g.view].player, Rect::new(x0, y0 + 1 + lay.main_h(), lay.main_w(), 3));
     draw_hud(f, g, Rect::new(x0 + lay.main_w() + 1, y0 + 1, HUD_W, lay.main_h() + 3));
 
-    let others: Vec<usize> = (0..g.mat.slots.len()).filter(|&i| i != g.me).collect();
+    let others: Vec<usize> = (0..g.mat.slots.len()).filter(|&i| i != g.view).collect();
     for (k, &i) in others.iter().enumerate() {
         let k = k as u16;
         let r = Rect::new(
@@ -502,9 +502,14 @@ fn draw_game(f: &mut Frame, app: &App, g: &Game, area: Rect) {
 
     if g.mat.outcome.is_some() {
         draw_game_over(f, app, g, area);
-    } else if !g.mat.slots[g.me].player.alive {
-        let hint =
-            if g.networked { "you're out: watching   q: back to lobby" } else { "you're out: watching   Enter: next round" };
+    } else if g.watching() {
+        let hint = if g.spectator {
+            "watching this round, you play the next   ←→ who to watch   q: lobby"
+        } else if g.networked {
+            "you're out: watching   ←→ who to watch   q: back to lobby"
+        } else {
+            "you're out: watching   ←→ who to watch   Enter: next round"
+        };
         f.render_widget(
             Paragraph::new(Line::from(Span::styled(hint, Style::new().fg(AMBER)))).alignment(Alignment::Center),
             Rect::new(area.x, area.bottom() - 1, area.width, 1),
@@ -590,12 +595,14 @@ fn draw_board(
 }
 
 fn draw_main(f: &mut Frame, app: &App, g: &Game, r: Rect, s: u16) {
-    let p = &g.mat.slots[g.me].player;
+    let p = &g.mat.slots[g.view].player;
     let border = g.fx.border_flash.map_or(GREEN, |(c, _)| c);
+    let who = format!("{} {}", g.view + 1, g.mat.slots[g.view].name);
+    let title = if g.watching() && p.alive { format!(" watching {who} ") } else { format!(" {who} ") };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(border))
-        .title(Span::styled(format!(" {} {} ", g.me + 1, g.mat.slots[g.me].name), Style::new().fg(AMBER)));
+        .title(Span::styled(title, Style::new().fg(AMBER)));
     let inner = block.inner(r);
     f.render_widget(block, r);
     let buf = f.buffer_mut();
@@ -623,7 +630,7 @@ fn draw_opponent(f: &mut Frame, g: &Game, i: usize, r: Rect, full: bool) {
     let label = if p.alive { format!(" {} {} ", i + 1, slot.name) } else { format!(" {} out ", i + 1) };
     let mut title = vec![Span::styled(label, Style::new().fg(if p.alive { AMBER } else { DIM }))];
     if slot.team != 0 {
-        let ally = g.mat.allies(i, g.me);
+        let ally = !g.spectator && g.mat.allies(i, g.me);
         let style = Style::new().fg(team_color(slot.team)).add_modifier(Modifier::BOLD);
         title.push(Span::styled(format!("{}{} ", team_letter(slot.team), if ally { "+" } else { "" }), style));
     }
@@ -685,9 +692,14 @@ fn draw_inventory(f: &mut Frame, p: &Player, r: Rect) {
 }
 
 fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
-    let p = &g.mat.slots[g.me].player;
+    let p = &g.mat.slots[g.view].player;
     let mut lines = vec![Line::from(Span::styled("NEXT", Style::new().fg(DIM)))];
-    lines.extend(next_piece_lines(p.next));
+    if g.mat.slots[g.view].owned {
+        lines.extend(next_piece_lines(p.next));
+    } else {
+        // A player on another machine: their next piece isn't sent.
+        lines.extend([Line::from(""), Line::from("")]);
+    }
     lines.push(Line::from(""));
     let stat = |k: &str, v: String| {
         Line::from(vec![Span::styled(format!("{k:<7}"), Style::new().fg(DIM)), Span::styled(v, Style::new().fg(GREEN))])
@@ -706,7 +718,7 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
         }
         _ => {}
     }
-    let team = g.mat.slots[g.me].team;
+    let team = g.mat.slots[g.view].team;
     if team != 0 {
         lines.push(Line::from(vec![Span::styled(format!("{:<7}", "team"), Style::new().fg(DIM)), team_span(team)]));
     }
@@ -714,7 +726,7 @@ fn draw_hud(f: &mut Frame, g: &Game, r: Rect) {
     match p.inventory.front() {
         Some(s) => {
             let (what, color) = if s.is_defensive() {
-                (format!("use on self: {}", g.me + 1), GREEN)
+                (format!("use on self: {}", g.view + 1), GREEN)
             } else {
                 ("attack: their number".to_string(), RED)
             };
@@ -794,9 +806,11 @@ fn draw_game_over(f: &mut Frame, app: &App, g: &Game, area: Rect) {
     let o = g.mat.outcome.as_ref().unwrap();
     let mut lines = Vec::new();
     let headline = match o.winner {
-        Some(_) if o.team != 0 && o.team == g.mat.slots[g.me].team => format!("Team {} wins! (yours)", team_letter(o.team)),
+        Some(_) if o.team != 0 && !g.spectator && o.team == g.mat.slots[g.me].team => {
+            format!("Team {} wins! (yours)", team_letter(o.team))
+        }
         Some(_) if o.team != 0 => format!("Team {} wins", team_letter(o.team)),
-        Some(w) if w == g.me => "You win!".to_string(),
+        Some(w) if w == g.me && !g.spectator => "You win!".to_string(),
         Some(w) => format!("{} wins", g.mat.slots[w].name),
         None => format!("Game over: {} lines", g.mat.slots[g.me].player.lines),
     };
@@ -836,6 +850,7 @@ fn draw_help(f: &mut Frame, area: Rect) {
         k("s", "toggle piece shadow"),
         k("p", "pause (solo only)"),
         k("t", "talk (network games)"),
+        k("Left / Right", "when out: who to watch"),
         k("q  Esc", "leave"),
         Line::from(""),
     ];

@@ -142,7 +142,6 @@ Global server: hosted by Asciiverse, persistent leaderboards, matchmaking.
 - [ ] Attack block set: faithful TetriNet set or expand/rebalance for v1?
 - [ ] Global server architecture: dedicated Asciiverse server, or peer relay?
 - [ ] Leaderboards and persistent identity — ties into Asciiverse account system
-- [ ] Spectator mode scope for v1
 - [ ] Mobile companion app angle: watch a live Tetrix match on phone?
 - [ ] Mixed-mode attack translation — how does a Puyo Puyo chain attack affect a
       Tetrix opponent's board mechanically? Needs its own design pass.
@@ -235,6 +234,10 @@ three simulated machines that must stay cell-for-cell in sync.
 (A to D; the host arranges them in the lobby, joiners pick their own with Tab, the menu's
 Teams setting covers solo play). A team wins when only its players stand; classic lines and
 bot attacks spare teammates; the winlist scores a team once under its team name.
+0.8.0 (2026-11-28) added sudden death (after 600 s a junk line every 10 s in every field,
+`--sudden-death S`) and spectating: once out, the big board follows a live player (arrows
+switch), and a joiner arriving mid-round gets `Msg::Watch` plus a snapshot of every field
+and watches until the next round.
 Not built yet: WAN game browsing (only direct `--join <id>` across networks).
 
 Version 0.6.0 (2026-10-28). What comes next, release by release, is in `ROADMAP.md`.

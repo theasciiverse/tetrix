@@ -52,6 +52,9 @@ pub enum Msg {
     /// A round begins. Everyone builds the same match from the same seed,
     /// so every field gets the same piece sequence.
     Start { round: u32, seed: u64, settings: Settings, players: Vec<LobbyEntry>, you: u8 },
+    /// To someone who joined mid-round: watch the round being played. Every
+    /// player's State follows straight away, then the usual traffic.
+    Watch { round: u32, settings: Settings, players: Vec<LobbyEntry> },
     State(StateWire),
     Special { from: u8, to: u8, special: u8 },
     Lines { from: u8, n: u8 },

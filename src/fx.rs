@@ -61,6 +61,13 @@ impl Fx {
         }
     }
 
+    /// Point the effects at another slot (the player being watched).
+    pub fn follow(&mut self, i: usize) {
+        self.me = i;
+        self.combo = 0;
+        self.row_flash.clear();
+    }
+
     pub fn on_notice(&mut self, n: &Notice) {
         let me = self.me;
         match n {
